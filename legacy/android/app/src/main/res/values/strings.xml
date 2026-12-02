@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">反向网络共享</string>
+    <string name="notif_channel">隧道服务</string>
+    <string name="notif_title">反向网络共享运行中</string>
+    <string name="notif_text">手机正在通过 USB 借用电脑网络</string>
+</resources>

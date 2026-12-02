@@ -1,0 +1,48 @@
+# 构建产物
+/dist/
+web/dist/
+
+# 内嵌二进制的前端产物（由 build.sh ui / build.ps1 ui 从 web/dist 同步而来）。
+# 需要保留在版本控制里，保证 clone 后无需 Node 也能直接 go build。
+# 写法说明：先整目录忽略，再逐级反选回来。
+# 只写 `!/internal/assets/dist/` 是无效的——git 不会进入被忽略的目录，
+# 目录里的内容也一并被忽略掉，必须逐级 `!` 回来。
+/internal/assets/dist/
+!/internal/assets/dist/
+!/internal/assets/dist/**
+
+# 打包给用户直接运行的完整运行包（含 adb.exe / dll / apk / 日志）。
+# 体积大、含第三方二进制，且每次构建都会变，不入库。
+/构建设备端/
+
+# 旧版 APK 实现（已归档，见 legacy/）
+/legacy/android/.gradle/
+/legacy/android/.idea/
+/legacy/android/build/
+/legacy/android/app/build/
+/legacy/android/app/libs/*.aar
+/legacy/android/local.properties
+*.apk
+*.aar
+*.iml
+
+# 依赖缓存
+web/node_modules/
+
+# GUI 子系统下程序把标准输出重定向到可执行文件同目录
+*.log
+*.exe~
+
+# 构建脚本的完整输出（构建失败时用来查原因）
+build.log
+
+# 编辑器 / IDE
+.idea/
+.vscode/
+*.swp
+*~
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini

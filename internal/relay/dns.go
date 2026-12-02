@@ -1,0 +1,363 @@
+package relay
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"time"
+)
+
+// dnsEntry 是一条缓存下来的 DNS 应答。
+type dnsEntry struct {
+	resp    []byte
+	expires time.Time
+}
+
+// dnsCache 缓存 DNS 应答。
+//
+// 游戏和 App 在登录阶段会对同一批域名反复查询（重试、多个 SDK 各自解析），
+// 没有缓存时每次都要走一遍上游，几十毫秒的开销会被放大成秒级等待。
+type dnsCache struct {
+	mu sync.Mutex
+	m  map[string]dnsEntry
+}
+
+func newDNSCache() *dnsCache {
+	return &dnsCache{m: make(map[string]dnsEntry)}
+}
+
+// get 返回缓存命中且未过期的应答；返回值只读，调用方不得修改。
+func (c *dnsCache) get(query []byte) []byte {
+	name, qtype, ok := qname(query)
+	if !ok {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, hit := c.m[name+qtypeKey(qtype)]
+	if !hit || time.Now().After(e.expires) {
+		return nil
+	}
+	return e.resp
+}
+
+// reset 清空缓存。
+//
+// 从「直连 + 明文 DNS」切到「经代理 + DoT」时必须清一次：之前那些应答
+// 可能是被本地 DNS 污染过的，留着它们会让境外域名继续解析到 127.0.0.1，
+// 看起来就像代理没接上。
+func (c *dnsCache) reset() {
+	c.mu.Lock()
+	c.m = make(map[string]dnsEntry)
+	c.mu.Unlock()
+}
+
+// put 写入一条应答。成功应答缓存 60 秒，失败应答只缓存 5 秒，
+// 避免把一次临时故障固化成一分钟的不可用。
+func (c *dnsCache) put(query, resp []byte) {
+	name, qtype, ok := qname(query)
+	if !ok || len(resp) < 12 {
+		return
+	}
+	// 响应头里的 rcode 非 0 表示失败（SERVFAIL/NXDOMAIN 等）。
+	failed := resp[3]&0x0f != 0 || binary.BigEndian.Uint16(resp[6:8]) == 0
+	ttl := 60 * time.Second
+	if failed {
+		ttl = 5 * time.Second
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// 简单的容量控制：超过 2048 条就把过期项清掉，仍然超就整体重置。
+	if len(c.m) > 2048 {
+		now := time.Now()
+		for k, e := range c.m {
+			if now.After(e.expires) {
+				delete(c.m, k)
+			}
+		}
+		if len(c.m) > 4096 {
+			c.m = make(map[string]dnsEntry)
+		}
+	}
+	c.m[name+qtypeKey(qtype)] = dnsEntry{resp: resp, expires: time.Now().Add(ttl)}
+}
+
+func qtypeKey(t uint16) string {
+	return fmt.Sprintf("/%d", t)
+}
+
+// qname 解析查询里的域名（小写）与查询类型。压缩指针不合法，
+// 因为查询段的域名必须完整展开。
+func qname(q []byte) (string, uint16, bool) {
+	if len(q) < 12 {
+		return "", 0, false
+	}
+	p := 12
+	var sb strings.Builder
+	for {
+		if p >= len(q) {
+			return "", 0, false
+		}
+		l := int(q[p])
+		p++
+		if l == 0 {
+			break
+		}
+		if l&0xc0 != 0 || p+l > len(q) {
+			return "", 0, false
+		}
+		if sb.Len() > 0 {
+			sb.WriteByte('.')
+		}
+		for _, b := range q[p : p+l] {
+			// 域名不区分大小写，统一成小写做缓存键。
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			sb.WriteByte(b)
+		}
+		p += l
+	}
+	if p+4 > len(q) {
+		return "", 0, false
+	}
+	return sb.String(), binary.BigEndian.Uint16(q[p : p+2]), true
+}
+
+// dnsSuspicious 判断一条明文应答是否不可信，需要改用加密 DNS 重查。
+//
+// 触发条件：
+//   - rcode 非 0（SERVFAIL / NXDOMAIN 等，可能只是被中间设备伪造）
+//   - A 查询没有任何答案
+//   - 答案里出现保留地址（0.0.0.0、127.0.0.0/8、私有网段），这是
+//     劫持与污染最典型的表现
+func dnsSuspicious(q, resp []byte) bool {
+	if len(resp) < 12 || len(q) < 12 {
+		return true
+	}
+	if resp[3]&0x0f != 0 {
+		return true
+	}
+	if binary.BigEndian.Uint16(resp[6:8]) == 0 {
+		return true
+	}
+	_, qtype, ok := qname(q)
+	if !ok || qtype != 1 {
+		return false
+	}
+
+	// 遍历答案，看 A 记录是不是保留地址。
+	an := int(binary.BigEndian.Uint16(resp[6:8]))
+	p := skipQuestion(resp)
+	for i := 0; i < an; i++ {
+		// 每条记录先是一个域名（可能是 2 字节压缩指针），再是
+		// type(2) class(2) ttl(4) rdlen(2)。
+		p = skipName(resp, p)
+		if p+10 > len(resp) {
+			break
+		}
+		typ := binary.BigEndian.Uint16(resp[p : p+2])
+		rdlen := int(binary.BigEndian.Uint16(resp[p+8 : p+10]))
+		p += 10
+		if p+rdlen > len(resp) {
+			break
+		}
+		if typ == 1 && rdlen == 4 {
+			ip := net.IP(resp[p : p+4])
+			if ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+				return true
+			}
+		}
+		p += rdlen
+	}
+	return false
+}
+
+// skipName 跳过报文里的一段域名，返回其后第一个字节的偏移。
+func skipName(msg []byte, p int) int {
+	for p < len(msg) {
+		l := int(msg[p])
+		if l == 0 {
+			return p + 1
+		}
+		if l&0xc0 == 0xc0 {
+			return p + 2
+		}
+		if l&0xc0 != 0 {
+			return len(msg)
+		}
+		p += 1 + l
+	}
+	return p
+}
+
+// skipQuestion 返回响应中问题段之后的偏移。
+func skipQuestion(resp []byte) int {
+	return skipName(resp, 12) + 4
+}
+
+// plainQuery 解析一条查询：TCP 与 UDP 同时发出，谁先回用谁。
+//
+// 为什么两个都发：部分网络（校园网、企业网、某些运营商）对 UDP 53
+// 做限速，实测小红书域名五次查询丢三次；UDP 无重传，丢了只能退回
+// DoT，而 DoT 要绕到境外，一次秒级，一屏七八个域名排队解析，页面就
+// 一直刷不出来。TCP 有重传和确认，实测同样网络下 9/9 成功、10ms 级。
+//
+// 但 TCP 在少数网络会被拦，串行等它超时会把每个国内域名都拖慢两秒。
+// 所以两路并发，UDP 先到就用 UDP，UDP 丢了 TCP 兜底。
+func (s *Server) plainQuery(query []byte) ([]byte, error) {
+	servers := s.dnsServers()
+	if len(servers) == 0 {
+		return nil, fmt.Errorf("未配置上游 DNS")
+	}
+
+	type result struct {
+		resp []byte
+		err  error
+	}
+	ch := make(chan result, len(servers)*2)
+	for _, srv := range servers {
+		go func(server string) {
+			resp, err := queryTCP(server, query, 2500*time.Millisecond)
+			ch <- result{resp, err}
+		}(srv)
+		go func(server string) {
+			resp, err := queryUDP(server, query, 2*time.Second)
+			ch <- result{resp, err}
+		}(srv)
+	}
+
+	total := len(servers) * 2
+	var lastErr error
+	for i := 0; i < total; i++ {
+		r := <-ch
+		if r.err == nil && len(r.resp) >= 12 {
+			return r.resp, nil
+		}
+		if r.err != nil {
+			lastErr = r.err
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("DNS 无有效应答")
+	}
+	return nil, lastErr
+}
+
+// dnsServers 返回要并发查询的上游列表：配置的 DNS 排第一，
+// 再补两个公共 DNS 兜底。排除掉配置里重复的地址。
+func (s *Server) dnsServers() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(addr string) {
+		addr = strings.TrimSpace(addr)
+		if addr == "" || seen[addr] {
+			return
+		}
+		seen[addr] = true
+		out = append(out, addr)
+	}
+	add(s.upstreamDNS)
+	add("223.5.5.5")
+	add("119.29.29.29")
+	return out
+}
+
+// queryTCP 通过 TCP 53 查询：报文前加 2 字节长度前缀。
+func queryTCP(server string, query []byte, timeout time.Duration) ([]byte, error) {
+	target := net.JoinHostPort(server, "53")
+	conn, err := net.DialTimeout("tcp", target, timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+
+	msg := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(msg[:2], uint16(len(query)))
+	copy(msg[2:], query)
+	if _, err := conn.Write(msg); err != nil {
+		return nil, err
+	}
+
+	var hdr [2]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return nil, err
+	}
+	n := int(binary.BigEndian.Uint16(hdr[:]))
+	if n < 12 {
+		return nil, fmt.Errorf("DNS TCP 应答长度非法: %d", n)
+	}
+	resp := make([]byte, n)
+	if _, err := io.ReadFull(conn, resp); err != nil {
+		return nil, err
+	}
+	if binary.BigEndian.Uint16(resp[0:2]) != binary.BigEndian.Uint16(query[0:2]) {
+		return nil, fmt.Errorf("DNS 事务 ID 不匹配")
+	}
+	return resp, nil
+}
+
+// queryUDP 向单个 DNS 服务器发一次查询并等待应答。
+func queryUDP(server string, query []byte, timeout time.Duration) ([]byte, error) {
+	target := net.JoinHostPort(server, "53")
+	conn, err := net.DialTimeout("udp", target, timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	if _, err := conn.Write(query); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 65535)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return nil, err
+	}
+	// 来自其它地址的应答不予采信。
+	if resp := buf[:n]; len(resp) >= 12 {
+		if binary.BigEndian.Uint16(resp[0:2]) != binary.BigEndian.Uint16(query[0:2]) {
+			return nil, fmt.Errorf("DNS 事务 ID 不匹配")
+		}
+		return resp, nil
+	}
+	return nil, fmt.Errorf("DNS 应答过短: %d 字节", n)
+}
+
+// dnsBrief 把应答摘要成 "rcode=0 1.2.3.4,5.6.7.8" 便于日志观察。
+func dnsBrief(resp []byte) string {
+	if len(resp) < 12 {
+		return "<空>"
+	}
+	rcode := resp[3] & 0x0f
+	an := int(binary.BigEndian.Uint16(resp[6:8]))
+	p := skipQuestion(resp)
+	var ips []string
+	for i := 0; i < an && p < len(resp); i++ {
+		p = skipName(resp, p)
+		if p+10 > len(resp) {
+			break
+		}
+		typ := binary.BigEndian.Uint16(resp[p : p+2])
+		rdlen := int(binary.BigEndian.Uint16(resp[p+8 : p+10]))
+		p += 10
+		if p+rdlen > len(resp) {
+			break
+		}
+		if typ == 1 && rdlen == 4 {
+			ips = append(ips, net.IP(resp[p:p+4]).String())
+		}
+		p += rdlen
+	}
+	if len(ips) == 0 {
+		return fmt.Sprintf("rcode=%d 无A记录", rcode)
+	}
+	return fmt.Sprintf("rcode=%d %s", rcode, strings.Join(ips, ","))
+}

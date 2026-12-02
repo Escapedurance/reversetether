@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>反向网络共享</title>
+    <!--
+      启动骨架：这段样式和标记是内联的，不依赖任何外部资源。
+      WebView2 从打开窗口到 React 挂载之间有几秒空档，没有它会是一片纯白，
+      用户很容易误判成"程序坏了"。React 挂载时会清空 #root 里的内容。
+    -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0f1319;
+        color: #e6edf3;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+          "Microsoft YaHei", sans-serif;
+      }
+      #root {
+        height: 100%;
+      }
+      .boot {
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+      }
+      .boot-mark {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        background: linear-gradient(135deg, #2f81f7, #1f6feb);
+        animation: boot-pulse 1.4s ease-in-out infinite;
+      }
+      .boot-text {
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+      }
+      .boot-hint {
+        font-size: 12px;
+        color: #7d8590;
+      }
+      @keyframes boot-pulse {
+        0%,
+        100% {
+          opacity: 0.55;
+          transform: scale(0.94);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+    </style>
+    <script type="module" crossorigin src="./assets/index-CIFW-5Go.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-aZ-AjS02.css">
+  </head>
+  <body>
+    <div id="root">
+      <div class="boot">
+        <div class="boot-mark"></div>
+        <div class="boot-text">反向网络共享</div>
+        <div class="boot-hint">正在启动界面…</div>
+      </div>
+    </div>
+  </body>
+</html>

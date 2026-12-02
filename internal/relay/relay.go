@@ -1,0 +1,1173 @@
+// Package relay 是电脑端隧道中继服务。
+//
+// 它监听一个本地端口，接受手机通过 adb reverse 送过来的隧道连接：
+// 每条连接开头是握手（目标地址 + 端口 + 协议），之后就是裸字节流。
+// 中继据此在电脑上建立到目标的真实连接，双向搬运数据。
+//
+// 两种模式都用它：
+//   - root 全隧道模式：手机端独立程序在设备上建立 tun，把 IP 包交给这里
+//   - 传统 APK 模式：手机端 App 建立 tun 后连到这里
+package relay
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Escapedurance/reversetether/internal/logs"
+	"github.com/Escapedurance/reversetether/internal/protocol"
+)
+
+// Server 是隧道中继服务。
+type Server struct {
+	dialer      net.Dialer
+	upstreamDNS string
+	dnsPort     string
+	tunIP       string
+	verbose     bool
+	hub         *logs.Hub
+
+	// upstream 是上游 HTTP 代理（如 127.0.0.1:7890），空表示直连。
+	//
+	// 全隧道模式下手机的所有流量都由中继代为访问。电脑本身通常靠本地
+	// 代理软件翻墙，中继不接上游的话，境外站点会一路超时——手机侧看到
+	// 的就是"连上了但打不开网页"。
+	//
+	// mu 保护下面这几个会被运行期改写的字段（upstream / dotAddr / dotName）。
+	//
+	// 启动时写一次、之后 watchUpstream 还可能改，而每条隧道连接都在并发地读，
+	// 没有锁就是数据竞争。
+	mu       sync.RWMutex
+	upstream string
+
+	// upstreamProbe 是「再找一个可用代理」的回调，由调用方注入（app.DetectUpstream）。
+	//
+	// 放在回调里而不是直接 import，是为了不让 relay 反向依赖 app：
+	// 中继只管用代理，怎么探测是调用方的事。
+	upstreamProbe func() string
+
+	// upstreamAttached 在运行期动态接上代理后调用一次。
+	//
+	// 调用方借它把 DoT 一起打开：没有代理时 DoT 连不上（8.8.8.8:853 直连被墙），
+	// 代理一到位就该切过去，否则 DNS 仍然走明文、境外域名继续被污染，
+	// 表现就是「代理接上了但网站还是打不开」。
+	upstreamAttached func(addr string)
+
+	// upstreamChecker 判断某个代理此刻是否还能用（注入 app 的 CONNECT 探测）。
+	//
+	// 连续失败达到阈值时先复核一次：代理只是被瞬时打满、错误地判定成「已死」
+	// 会让整条隧道白白退回直连，境外站点跟着全挂。
+	upstreamChecker func(addr string) bool
+
+	// proxyFailStreak 是「连代理本身」连续失败的次数，成功一次就清零。
+	proxyFailStreak atomic.Int64
+
+	// dotAddr/dotName 把手机的明文 DNS 改走 DNS over TLS。
+	//
+	// 本地 DNS 对境外域名普遍返回污染/屏蔽结果（例如把 instagram 指到
+	// 127.0.0.1）。中继直接代答又只能看到 IP，所以这里做一次真正加密
+	// 的递归查询，再把干净的结果交回手机。
+	//
+	// 同样受 mu 保护：运行期接上代理后会被改写。
+	dotAddr string
+	dotName string
+
+	// dotPool 是 DoT 长连接的复用池。
+	//
+	// 每次查询都新建 TLS 连接的话，经代理握手要 1 秒以上；游戏登录阶段
+	// 会并发解析十几个域名，串行 + 反复握手会把页面卡成"一直转圈"。
+	dotPool chan net.Conn
+
+	// dnsCache 缓存应答，避免同一域名被反复解析。
+	dnsCache *dnsCache
+
+	ln net.Listener
+
+	activeStreams atomic.Int64
+	totalStreams  atomic.Int64
+	bytesUp       atomic.Int64
+	bytesDown     atomic.Int64
+	failures      atomic.Int64
+}
+
+// NewServer 创建中继。upstreamDNS 为空时自动探测系统 DNS；
+// tunIP 是手机侧虚拟网卡的地址，发往它的 53 端口会被改写为上游 DNS。
+func NewServer(upstreamDNS, tunIP string, verbose bool, hub *logs.Hub) *Server {
+	return &Server{
+		dialer: net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		},
+		upstreamDNS: upstreamDNS,
+		dnsPort:     "53",
+		tunIP:       tunIP,
+		verbose:     verbose,
+		hub:         hub,
+		dotPool:     make(chan net.Conn, 4),
+		dnsCache:    newDNSCache(),
+	}
+}
+
+// SetUpstream 设置上游 HTTP 代理（如 127.0.0.1:7890），空表示直连。
+//
+// 启动后仍可调用：watchUpstream 会在运行中把漏掉的代理补上。
+func (s *Server) SetUpstream(addr string) {
+	s.mu.Lock()
+	s.upstream = strings.TrimSpace(addr)
+	s.mu.Unlock()
+}
+
+// Upstream 返回当前使用的上游代理，空表示直连。
+func (s *Server) Upstream() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.upstream
+}
+
+// SetUpstreamProbe 注入「探测可用代理」的回调，配合 watchUpstream 使用。
+// 传 nil 则不做运行期复查。
+func (s *Server) SetUpstreamProbe(probe func() string) {
+	s.upstreamProbe = probe
+}
+
+// SetUpstreamAttached 注入「代理被动态接上」的回调，用于顺带打开 DoT。
+// 只在运行期接上时调用，启动时就有的上游不会触发。
+func (s *Server) SetUpstreamAttached(fn func(addr string)) {
+	s.upstreamAttached = fn
+}
+
+// SetUpstreamChecker 注入「这个代理还能用吗」的判定，连续失败达到阈值时先复核。
+// 传 nil 则达到阈值就直接退回直连。
+func (s *Server) SetUpstreamChecker(fn func(addr string) bool) {
+	s.upstreamChecker = fn
+}
+
+// proxyFailLimit 是连续多少次「连不上代理」才判定它已经挂了。
+//
+// 只统计「连不到代理本身」（拒绝连接、写不进 CONNECT、读不到应答），
+// 代理正常返回 4xx/5xx 不算——那多半是目标站点的问题，代理好得很。
+const proxyFailLimit = 3
+
+// noteProxySuccess 在成功建立一条经代理的连接后清零失败计数。
+func (s *Server) noteProxySuccess() {
+	if s.proxyFailStreak.Load() != 0 {
+		s.proxyFailStreak.Store(0)
+	}
+}
+
+// noteProxyFailure 记一次「连代理本身失败」，达到阈值后退回直连。
+//
+// 场景：Clash 被关掉 / 崩溃 / 换端口，中继还指着原来的 7890。
+// 在修好之前每条连接都在拨一个没人监听的端口，手机侧表现为「隧道开着但全是失败」。
+// 退回直连至少能让国内站点先恢复；代理再起来时 watchUpstream 会重新接上。
+func (s *Server) noteProxyFailure(cause error) {
+	if s.proxyFailStreak.Add(1) < proxyFailLimit {
+		return
+	}
+	addr := s.Upstream()
+	if addr == "" {
+		s.proxyFailStreak.Store(0)
+		return
+	}
+	// 只有代理进程真的不可用才降级。连续失败可能只是瞬时打满，
+	// 复核一次能把误判挡在门外（代价只落在触发阈值的那条连接上）。
+	if s.upstreamChecker != nil && s.upstreamChecker(addr) {
+		s.proxyFailStreak.Store(0)
+		return
+	}
+	s.dropUpstream(addr, cause)
+}
+
+// dropUpstream 退回直连：清上游、关 DoT、清 DNS 缓存。
+//
+// 一定要关 DoT：它连的是境外的 8.8.8.8:853，没有代理就根本握不上手，
+// 留着它会让每次域名解析先卡满 6 秒超时再退化，比直连还慢。
+//
+// 返回 true 表示这次调用真的把上游摘掉了（并发调用时只有一个能摘）。
+func (s *Server) dropUpstream(addr string, cause error) bool {
+	s.mu.Lock()
+	if s.upstream == "" || s.upstream != addr {
+		s.mu.Unlock()
+		return false
+	}
+	s.upstream = ""
+	hadDoT := s.dotAddr != ""
+	s.dotAddr, s.dotName = "", ""
+	s.mu.Unlock()
+
+	s.dnsCache.reset()
+	s.proxyFailStreak.Store(0)
+
+	s.warnf("连续 %d 次连不上上游代理 %s（%v），已临时退回直连：国内站点恢复，境外站点要等代理恢复"+
+		"（每 30 秒复查，起来了会自动接上）", proxyFailLimit, addr, cause)
+	if hadDoT {
+		s.warnf("DoT 随之关闭（没有代理时连不上 8.8.8.8:853），DNS 暂时走本地")
+	}
+	return true
+}
+
+// upstreamCheckInterval 是运行期复查代理的间隔。
+//
+// 启动时只探一次太脆：只要 rvt 比 Clash / Bettbox 早起来几秒，那 5 秒窗口里
+// 7890 还没开始监听，中继就会判定「直连」并一路直连下去——国内站点正常，
+// 境外站点全超时，用户看到的是「隧道开着但打不开网页」。
+// 30 秒复查一次，代理之后起来了也能自动接上，不用重启程序。
+const upstreamCheckInterval = 30 * time.Second
+
+// watchUpstream 定期复查：当前没有上游、又探测到可用代理时动态接上。
+//
+// 只在 upstream 为空时探测，正常接上的情况每 30 秒只是读一个字段，几乎无开销。
+func (s *Server) watchUpstream(ctx context.Context, interval time.Duration) {
+	if s.upstreamProbe == nil {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if s.Upstream() != "" {
+				continue
+			}
+			addr := s.upstreamProbe()
+			if addr == "" {
+				continue
+			}
+			// 探测最坏要几秒，期间会话可能已经被停掉了，别往死掉的会话上挂配置。
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			s.SetUpstream(addr)
+			// 之前按直连解析出来的应答可能带着本地 DNS 的污染，必须丢掉。
+			s.dnsCache.reset()
+			s.logf("检测到本机代理 %s，已动态接入：之后新建的连接经它出网（此前按直连处理）", addr)
+			if s.upstreamAttached != nil {
+				s.upstreamAttached(addr)
+			}
+		}
+	}
+}
+
+// SetDoTDNS 让中继用 DNS over TLS 代答手机的 53 端口查询。
+//
+// addr 是 DoT 服务器地址（如 8.8.8.8:853），serverName 是 TLS 证书上的
+// 域名（如 dns.google）。连接会走 SetUpstream 配置的代理，因此境外 DoT
+// 服务器也能用。手机侧需要关闭「私人 DNS」，否则 Android 会自己发 DoT，
+// 查询不会经过这里。
+//
+// 运行期也可以调用：watchUpstream 接上代理后会通过回调把它打开。
+func (s *Server) SetDoTDNS(addr, serverName string) {
+	s.mu.Lock()
+	s.dotAddr = strings.TrimSpace(addr)
+	s.dotName = strings.TrimSpace(serverName)
+	s.mu.Unlock()
+}
+
+// dotConfig 返回 DoT 地址与证书域名；未启用时 addr 为空。
+func (s *Server) dotConfig() (addr, name string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dotAddr, s.dotName
+}
+
+// dotEnabled 表示是否已启用 DoT 代答。
+func (s *Server) dotEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dotAddr != ""
+}
+
+// dial 建立到目标的连接；配置了上游代理就穿过它。
+func (s *Server) dial(target string) (net.Conn, error) {
+	// 取一次快照：同一条连接里不能前半程走直连、后半程走代理。
+	up := s.Upstream()
+	if up == "" {
+		return s.dialer.Dial("tcp", target)
+	}
+
+	conn, err := s.dialer.Dial("tcp", up)
+	if err != nil {
+		// 代理进程没了：这是「代理挂了」最干净的信号。
+		s.noteProxyFailure(err)
+		return nil, fmt.Errorf("连接上游代理 %s 失败: %w", up, err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+
+	if _, err := io.WriteString(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
+		conn.Close()
+		s.noteProxyFailure(err)
+		return nil, err
+	}
+
+	// 手写 CONNECT 响应解析：标准库会把无 Content-Length 的响应当成
+	// 「读到 EOF」的正文，一读就把隧道数据吃掉。
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	if err != nil {
+		conn.Close()
+		s.noteProxyFailure(err)
+		return nil, fmt.Errorf("读取上游响应失败: %w", err)
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			conn.Close()
+			s.noteProxyFailure(err)
+			return nil, fmt.Errorf("读取上游响应头失败: %w", err)
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+	}
+	if !strings.Contains(status, " 200") {
+		conn.Close()
+		// 代理活着、只是拒绝这个目标，不算代理故障，不能累计。
+		s.noteProxySuccess()
+		return nil, fmt.Errorf("上游代理拒绝 %s: %s", target, strings.TrimSpace(status))
+	}
+	s.noteProxySuccess()
+
+	_ = conn.SetDeadline(time.Time{})
+	return &bufferedConn{Conn: conn, r: br}, nil
+}
+
+// bufferedConn 让已被 bufio 预读的连接继续可读。
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func (s *Server) logf(format string, args ...any) {
+	if s.hub != nil {
+		s.hub.Info(format, args...)
+	}
+}
+
+func (s *Server) warnf(format string, args ...any) {
+	if s.hub != nil {
+		s.hub.Warn(format, args...)
+	}
+}
+
+// ListenAndServe 在 addr 上监听并处理隧道连接，直到 ctx 结束。
+func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return s.Serve(ctx, ln)
+}
+
+// Serve 在已有的 listener 上提供服务，便于测试时使用随机端口。
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.ln = ln
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+
+	// 代理可能比本程序晚起来：运行期复查，缺了就补上。
+	go s.watchUpstream(ctx, upstreamCheckInterval)
+
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			default:
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			return err
+		}
+		go s.handle(conn)
+	}
+}
+
+// Addr 返回实际监听地址。
+func (s *Server) Addr() string {
+	if s.ln == nil {
+		return ""
+	}
+	return s.ln.Addr().String()
+}
+
+// Stats 返回当前统计。
+func (s *Server) Stats() (active, total, up, down, fail int64) {
+	return s.activeStreams.Load(), s.totalStreams.Load(),
+		s.bytesUp.Load(), s.bytesDown.Load(), s.failures.Load()
+}
+
+// isProbeClose 判断握手失败是否只是对端连上就断开（端口探活）。
+func isProbeClose(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "reset") || strings.Contains(msg, "中止")
+}
+
+func (s *Server) handle(conn net.Conn) {
+	defer conn.Close()
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
+	}
+
+	// 握手阶段加超时，避免半开连接堆积。
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	hdr, err := protocol.ReadHeader(conn)
+	if err != nil {
+		// 连上就断开属于正常现象：手机端每 3 秒探一次中继是否还活着
+		// （断链检测），这类连接读不到握手头。都记日志会把环形缓冲刷满，
+		// 真正有用的错误反而被挤掉。
+		if s.verbose && !isProbeClose(err) {
+			s.logf("丢弃非法连接 %s: %v", conn.RemoteAddr(), err)
+		}
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+
+	s.totalStreams.Add(1)
+	s.activeStreams.Add(1)
+	defer s.activeStreams.Add(-1)
+
+	switch hdr.Proto {
+	case protocol.ProtoTCP:
+		s.proxyTCP(conn, hdr)
+	case protocol.ProtoUDP:
+		s.proxyUDP(conn, hdr)
+	case protocol.ProtoICMP:
+		s.proxyICMP(conn, hdr)
+	}
+}
+
+// proxyICMP 处理一条 ICMP 回显请求。
+//
+// 握手顺序与 UDP 一致（先回状态字节、再收载荷），但一次握手只处理一个请求：
+// 手机送来回显请求 → 中继用电脑的 IP 真的发一次回显 → 应答回传手机。
+//
+// 没有应答时回一个空帧，手机侧直接放弃，ping 自然表现为超时。
+func (s *Server) proxyICMP(client net.Conn, hdr *protocol.Header) {
+	if _, err := client.Write([]byte{protocol.StatusOK}); err != nil {
+		return
+	}
+	if hdr.AddrType != protocol.AddrIPv4 {
+		s.failures.Add(1)
+		_ = protocol.WriteFrame(client, nil)
+		return
+	}
+
+	buf := make([]byte, 65535)
+	req, err := protocol.ReadFrame(client, buf)
+	if err != nil {
+		return
+	}
+
+	reply, err := echoRequest(hdr.IP(), req, icmpEchoTimeout)
+	if err != nil {
+		s.failures.Add(1)
+		if s.verbose {
+			s.logf("ICMP %s 失败: %v", hdr.IP(), err)
+		}
+		_ = protocol.WriteFrame(client, nil)
+		return
+	}
+
+	if err := protocol.WriteFrame(client, reply); err != nil {
+		return
+	}
+	s.bytesUp.Add(int64(len(req)))
+	s.bytesDown.Add(int64(len(reply)))
+}
+
+// proxyTCP 为一条 TCP 流建立真实连接并做全双工转发。
+func (s *Server) proxyTCP(client net.Conn, hdr *protocol.Header) {
+	target := hdr.String()
+	if s.isSelfTarget(hdr) {
+		// 防止手机把包又绕回中继自身，形成无限回环。
+		_, _ = client.Write([]byte{protocol.StatusRefused})
+		s.failures.Add(1)
+		return
+	}
+
+	// 手机的明文 DNS（Private DNS 关闭时）由中继加密代答。
+	if hdr.Port == 53 && s.dotEnabled() {
+		if _, err := client.Write([]byte{protocol.StatusOK}); err != nil {
+			return
+		}
+		s.proxyDNSTCP(client)
+		return
+	}
+
+	if s.Upstream() != "" {
+		s.proxyTCPUpstream(client, hdr)
+		return
+	}
+
+	remote, err := s.dial(targetAddr(hdr))
+	if err != nil {
+		_, _ = client.Write([]byte{protocol.StatusRefused})
+		s.failures.Add(1)
+		if s.verbose {
+			s.logf("TCP %s 连接失败: %v", target, err)
+		}
+		return
+	}
+	defer remote.Close()
+
+	if _, err := client.Write([]byte{protocol.StatusOK}); err != nil {
+		return
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(countingWriter{remote, &s.bytesUp}, client)
+		closeWrite(remote)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(countingWriter{client, &s.bytesDown}, remote)
+		closeWrite(client)
+	}()
+	wg.Wait()
+}
+
+// proxyTCPUpstream 在接入本机 HTTP 代理时转发一条 TCP 流。
+//
+// 手机的 tun 只送来目标 IP；直接拿 IP 去 CONNECT 的话，代理看不到域名，
+// 既无法按域名规则分流，也纠正不了被污染的 DNS。这里先回 OK 让手机
+// 发首包，从 TLS ClientHello 的 SNI 或 HTTP Host 里取回域名，再用
+// 「域名:端口」去连上游。取不到域名（非 TLS/HTTP、服务器先说话）时
+// 退回按 IP 连接。
+func (s *Server) proxyTCPUpstream(client net.Conn, hdr *protocol.Header) {
+	// 手机端收到 OK 之后才会发首包；先回 OK，避免双方互相等待。
+	if _, err := client.Write([]byte{protocol.StatusOK}); err != nil {
+		return
+	}
+
+	prefix := sniffPrefix(client)
+	host := hdr.IP().String()
+	named := false
+	if name := sniffHost(prefix); name != "" {
+		host = name
+		named = true
+	}
+	target := net.JoinHostPort(host, strconv.Itoa(int(hdr.Port)))
+
+	// 分流规则：能嗅到域名就按域名走，嗅不到（裸 TCP）就直连。
+	//
+	// 代理节点的出口通常在境外，有两类流量会因此失败：
+	//   1. 国内服务（小红书、B 站等）：对海外 IP 做风控，请求被拒或返回空；
+	//   2. 裸 TCP（游戏登录网关、私有二进制协议）：代理看不到域名，只能按
+	//      IP 走境外节点，国内游戏服看到境外来源直接不应答，客户端表现为
+	//      「网络连接失败」。
+	// 后者无法用域名判断，所以取不到域名时一律先直连；直连不通再退回代理，
+	// 兼顾确实需要代理的裸 TCP 场景。
+	var remote net.Conn
+	var err error
+	if named && !isDomesticHost(host) {
+		remote, err = s.dial(target)
+	} else {
+		// 裸 TCP 直连给短超时：目标是黑洞时不必让手机干等 15 秒，
+		// 快速失败后还有回退代理的机会。
+		quick := s.dialer
+		quick.Timeout = 5 * time.Second
+		remote, err = quick.Dial("tcp", target)
+		if err != nil && !named && s.Upstream() != "" {
+			remote, err = s.dial(target)
+		}
+	}
+	if err != nil {
+		// 已经回过 OK，无法再改状态字节，只能断开让手机侧感知失败。
+		s.failures.Add(1)
+		if s.verbose {
+			s.logf("TCP %s 连接失败: %v", target, err)
+		}
+		return
+	}
+	defer remote.Close()
+
+	// 嗅探读到的首包必须原样转给目标，不能丢。
+	if len(prefix) > 0 {
+		n, err := remote.Write(prefix)
+		s.bytesUp.Add(int64(n))
+		if err != nil {
+			return
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(countingWriter{remote, &s.bytesUp}, client)
+		closeWrite(remote)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(countingWriter{client, &s.bytesDown}, remote)
+		closeWrite(client)
+	}()
+	wg.Wait()
+}
+
+const (
+	sniffLimit = 4096
+	sniffWait  = 300 * time.Millisecond
+)
+
+// sniffPrefix 读取首包用于识别域名，最多等 sniffWait 或 4 KiB。
+// 返回的数据必须原样转给目标，不能丢。
+func sniffPrefix(conn net.Conn) []byte {
+	buf := make([]byte, 0, sniffLimit)
+	tmp := make([]byte, 2048)
+	deadline := time.Now().Add(sniffWait)
+	for len(buf) < sniffLimit {
+		want := len(tmp)
+		if remain := sniffLimit - len(buf); remain < want {
+			want = remain
+		}
+		_ = conn.SetReadDeadline(deadline)
+		n, err := conn.Read(tmp[:want])
+		if n > 0 {
+			buf = append(buf, tmp[:n]...)
+			if sniffHost(buf) != "" {
+				break
+			}
+		}
+		if err != nil || !time.Now().Before(deadline) {
+			break
+		}
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	return buf
+}
+
+// sniffHost 从首包中识别目标域名：优先 TLS SNI，其次 HTTP Host。
+func sniffHost(b []byte) string {
+	if h := sniffTLSSNI(b); h != "" {
+		return h
+	}
+	return sniffHTTPHost(b)
+}
+
+// sniffTLSSNI 从 TLS ClientHello 里解析 server_name 扩展。
+// 数据不完整时返回空串，调用方会继续攒首包。
+func sniffTLSSNI(b []byte) string {
+	if len(b) < 5 || b[0] != 0x16 || b[1] != 0x03 {
+		return ""
+	}
+	p := 5                            // record header：type(1) + version(2) + length(2)
+	if len(b) < p+4 || b[p] != 0x01 { // handshake type：client_hello
+		return ""
+	}
+	p += 4 // handshake header
+
+	if len(b) < p+2+32 { // client_version + random
+		return ""
+	}
+	p += 2 + 32
+
+	if len(b) < p+1 {
+		return ""
+	}
+	p += 1 + int(b[p]) // session id
+
+	if len(b) < p+2 {
+		return ""
+	}
+	csLen := int(binary.BigEndian.Uint16(b[p:]))
+	p += 2 + csLen // cipher suites
+
+	if len(b) < p+1 {
+		return ""
+	}
+	p += 1 + int(b[p]) // compression methods
+
+	if len(b) < p+2 {
+		return ""
+	}
+	extLen := int(binary.BigEndian.Uint16(b[p:]))
+	p += 2
+	end := p + extLen
+	if end > len(b) {
+		end = len(b)
+	}
+
+	for p+4 <= end {
+		extType := binary.BigEndian.Uint16(b[p:])
+		extSize := int(binary.BigEndian.Uint16(b[p+2:]))
+		p += 4
+		if p+extSize > end {
+			break
+		}
+		if extType == 0x0000 && extSize >= 5 {
+			// server_name: list_len(2) + name_type(1) + name_len(2) + name
+			nameLen := int(binary.BigEndian.Uint16(b[p+3:]))
+			if p+5+nameLen <= p+extSize {
+				if host := normalizeHost(string(b[p+5 : p+5+nameLen])); validHost(host) {
+					return host
+				}
+			}
+		}
+		p += extSize
+	}
+	return ""
+}
+
+// sniffHTTPHost 从 HTTP 请求头里解析 Host。
+func sniffHTTPHost(b []byte) string {
+	idx := bytes.Index(b, []byte("\r\n\r\n"))
+	if idx < 0 {
+		return ""
+	}
+	lines := bytes.Split(b[:idx], []byte("\r\n"))
+	if len(lines) == 0 || !isHTTPRequestLine(lines[0]) {
+		return ""
+	}
+	for _, line := range lines[1:] {
+		if len(line) < 5 || !strings.EqualFold(string(line[:5]), "host:") {
+			continue
+		}
+		if host := normalizeHost(string(line[5:])); validHost(host) {
+			return host
+		}
+	}
+	return ""
+}
+
+func isHTTPRequestLine(line []byte) bool {
+	for _, m := range []string{
+		"GET ", "POST ", "HEAD ", "PUT ", "DELETE ", "PATCH ",
+		"OPTIONS ", "CONNECT ", "TRACE ",
+	} {
+		if bytes.HasPrefix(line, []byte(m)) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeHost 去掉端口和 IPv6 方括号。
+func normalizeHost(h string) string {
+	h = strings.TrimSpace(h)
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	h = strings.TrimPrefix(h, "[")
+	h = strings.TrimSuffix(h, "]")
+	return h
+}
+
+// validHost 只接受可安全写进 CONNECT 请求的域名，IP 交给原路径处理。
+func validHost(h string) bool {
+	if h == "" || len(h) > 253 || net.ParseIP(h) != nil {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if c <= ' ' || c == '/' || c == '\\' || c == ':' ||
+			c == '[' || c == ']' || c == '\r' || c == '\n' {
+			return false
+		}
+	}
+	return true
+}
+
+// proxyUDP 为一条 UDP 会话建立真实 socket，按帧搬运数据报。
+func (s *Server) proxyUDP(client net.Conn, hdr *protocol.Header) {
+	target := targetAddr(hdr)
+	if hdr.Port == 53 && s.tunIP != "" && hdr.IP().Equal(net.ParseIP(s.tunIP)) {
+		// 手机把 DNS 指到了虚拟网关，这里改写到电脑真正能用的 DNS。
+		target = net.JoinHostPort(s.upstreamDNS, s.dnsPort)
+	}
+
+	if hdr.Port == 53 && s.dotEnabled() {
+		if _, err := client.Write([]byte{protocol.StatusOK}); err != nil {
+			return
+		}
+		s.proxyDNSUDP(client)
+		return
+	}
+
+	remote, err := net.Dial("udp", target)
+	if err != nil {
+		_, _ = client.Write([]byte{protocol.StatusFailed})
+		s.failures.Add(1)
+		return
+	}
+	defer remote.Close()
+
+	if _, err := client.Write([]byte{protocol.StatusOK}); err != nil {
+		return
+	}
+
+	buf := make([]byte, 65535)
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	// 手机 → 目标
+	go func() {
+		defer wg.Done()
+		for {
+			payload, err := protocol.ReadFrame(client, buf)
+			if err != nil {
+				remote.Close()
+				return
+			}
+			if _, err := remote.Write(payload); err != nil {
+				return
+			}
+			s.bytesUp.Add(int64(len(payload)))
+		}
+	}()
+
+	// 目标 → 手机
+	go func() {
+		defer wg.Done()
+		for {
+			_ = remote.SetReadDeadline(time.Now().Add(2 * time.Minute))
+			n, err := remote.Read(buf)
+			if err != nil {
+				client.Close()
+				return
+			}
+			if err := protocol.WriteFrame(client, buf[:n]); err != nil {
+				return
+			}
+			s.bytesDown.Add(int64(len(buf[:n])))
+		}
+	}()
+
+	wg.Wait()
+}
+
+// proxyDNSUDP 把一条手机 UDP DNS 会话翻译成 DoT 查询。
+func (s *Server) proxyDNSUDP(client net.Conn) {
+	buf := make([]byte, 65535)
+	for {
+		query, err := protocol.ReadFrame(client, buf)
+		if err != nil {
+			return
+		}
+		if len(query) < 12 {
+			continue
+		}
+		s.bytesUp.Add(int64(len(query)))
+
+		resp := s.resolveDNS(query)
+		if len(resp) == 0 {
+			continue
+		}
+		if err := protocol.WriteFrame(client, resp); err != nil {
+			return
+		}
+		s.bytesDown.Add(int64(len(resp)))
+	}
+}
+
+// proxyDNSTCP 处理 DNS over TCP：帧格式是 2 字节长度 + DNS 报文。
+func (s *Server) proxyDNSTCP(client net.Conn) {
+	var hdr [2]byte
+	for {
+		if _, err := io.ReadFull(client, hdr[:]); err != nil {
+			return
+		}
+		n := int(binary.BigEndian.Uint16(hdr[:]))
+		if n < 12 {
+			return
+		}
+		query := make([]byte, n)
+		if _, err := io.ReadFull(client, query); err != nil {
+			return
+		}
+		s.bytesUp.Add(int64(n))
+
+		resp := s.resolveDNS(query)
+		if len(resp) == 0 {
+			return
+		}
+		out := make([]byte, 2+len(resp))
+		binary.BigEndian.PutUint16(out[:2], uint16(len(resp)))
+		copy(out[2:], resp)
+		if _, err := client.Write(out); err != nil {
+			return
+		}
+		s.bytesDown.Add(int64(len(resp)))
+	}
+}
+
+// resolveDNS 解析一条查询，按「缓存 → 明文 → 加密」的顺序取结果。
+//
+// 明文优先是刻意的：国服域名用上游 DNS 解析只要十毫秒级，而 DoT 经代理
+// 单次握手就要 1 秒以上。以前所有查询都强制走 DoT，游戏登录要解析十几个
+// 域名，排队十几秒，看起来就是"一直转圈"。
+//
+// 明文的短板是被污染，所以只在上游 DNS 不可用、或者应答明显可疑
+// （SERVFAIL / 空答案 / 指向保留地址）时才启用 DoT 重查。
+//
+// AAAA 直接回 NODATA：手机的 tun 没有 IPv6 出路，返回 AAAA 只会让应用
+// 先连 IPv6、超时后再回退，表现为"某些 App 转圈很久"。
+func (s *Server) resolveDNS(query []byte) []byte {
+	if isAAAAQuery(query) {
+		return dnsNoData(query)
+	}
+	if resp := s.dnsCache.get(query); resp != nil {
+		return resp
+	}
+
+	var resp []byte
+	var plainErr error
+	if r, err := s.plainQuery(query); err == nil {
+		if dnsSuspicious(query, r) {
+			plainErr = fmt.Errorf("可疑应答 %s", dnsBrief(r))
+		} else {
+			resp = r
+		}
+	} else {
+		plainErr = err
+	}
+	if s.verbose && plainErr != nil {
+		if name, qt, ok := qname(query); ok {
+			s.logf("DNS 查 %s type=%d 明文不可用(%v)，改用加密 DNS", name, qt, plainErr)
+		}
+	}
+
+	if resp == nil && s.dotEnabled() {
+		// 明文不可用或被污染，改用加密 DNS 拿干净结果。
+		if r, err := s.dotQuery(query); err == nil && len(r) >= 12 {
+			resp = r
+		} else if s.verbose && err != nil {
+			s.logf("DoT 查询失败: %v", err)
+		}
+	}
+
+	if resp == nil {
+		s.failures.Add(1)
+		return dnsError(query, 2) // SERVFAIL
+	}
+
+	s.dnsCache.put(query, resp)
+	return resp
+}
+
+// dotQuery 从连接池取一条 DoT 连接完成查询；连接失效时换新连接重试一次。
+func (s *Server) dotQuery(query []byte) ([]byte, error) {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		conn, reused, err := s.acquireDoT()
+		if err != nil {
+			return nil, err
+		}
+		resp, err := dotExchange(conn, query)
+		if err == nil {
+			s.releaseDoT(conn)
+			return resp, nil
+		}
+		conn.Close()
+		lastErr = err
+		// 池里拿到的连接可能已被服务器关掉，换新连接再试一次；
+		// 新建的连接还失败就是真的连不通了，不再重试。
+		if !reused {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+// acquireDoT 取一条可用的 DoT 连接，池空则新建。第二个返回值表示
+// 这条连接是否来自复用池（复用的连接可能已经失效）。
+func (s *Server) acquireDoT() (net.Conn, bool, error) {
+	select {
+	case c := <-s.dotPool:
+		return c, true, nil
+	default:
+	}
+	c, err := s.dialDoT()
+	return c, false, err
+}
+
+// releaseDoT 把连接放回复用池；池满就关掉。
+func (s *Server) releaseDoT(c net.Conn) {
+	_ = c.SetDeadline(time.Time{})
+	select {
+	case s.dotPool <- c:
+	default:
+		c.Close()
+	}
+}
+
+// dialDoT 建立到 DoT 服务器的 TLS 连接；配置了上游代理就走代理。
+func (s *Server) dialDoT() (net.Conn, error) {
+	dotAddr, dotName := s.dotConfig()
+	raw, err := s.dial(dotAddr)
+	if err != nil {
+		return nil, fmt.Errorf("连接 DoT 服务器 %s 失败: %w", dotAddr, err)
+	}
+
+	conn := tls.Client(raw, &tls.Config{
+		ServerName: dotName,
+		MinVersion: tls.VersionTLS12,
+	})
+	// 经上游代理连境外 DoT，握手常常超过 3 秒；超时给太紧会把
+	// "能解析"变成 "解析失败"，手机侧就是 UnknownHost。
+	_ = conn.SetDeadline(time.Now().Add(6 * time.Second))
+	if err := conn.Handshake(); err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("DoT 握手失败: %w", err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}
+
+// dotExchange 在 DoT 连接上完成一次查询/响应。
+func dotExchange(conn net.Conn, query []byte) ([]byte, error) {
+	if len(query) == 0 || len(query) > 65535 {
+		return nil, fmt.Errorf("DNS 查询长度非法: %d", len(query))
+	}
+
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	defer conn.SetDeadline(time.Time{})
+
+	msg := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(msg[:2], uint16(len(query)))
+	copy(msg[2:], query)
+	if _, err := conn.Write(msg); err != nil {
+		return nil, err
+	}
+
+	var hdr [2]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return nil, err
+	}
+	n := int(binary.BigEndian.Uint16(hdr[:]))
+	if n < 12 {
+		return nil, fmt.Errorf("DoT 响应长度非法: %d", n)
+	}
+	resp := make([]byte, n)
+	if _, err := io.ReadFull(conn, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// isAAAAQuery 判断一条 DNS 查询是不是 AAAA。
+func isAAAAQuery(q []byte) bool {
+	if len(q) < 12 || binary.BigEndian.Uint16(q[4:6]) != 1 {
+		return false
+	}
+
+	p := 12
+	for p < len(q) {
+		l := int(q[p])
+		if l == 0 {
+			p++
+			break
+		}
+		if l&0xc0 != 0 {
+			return false
+		}
+		p += 1 + l
+	}
+	return p+4 <= len(q) && binary.BigEndian.Uint16(q[p:p+2]) == 28
+}
+
+// dnsReply 复制查询的头部与问题段，构造一个没有答案的响应。
+func dnsReply(q []byte, rcode int) []byte {
+	if len(q) < 12 || binary.BigEndian.Uint16(q[4:6]) != 1 {
+		return nil
+	}
+
+	p := 12
+	for p < len(q) {
+		l := int(q[p])
+		if l == 0 {
+			p++
+			break
+		}
+		if l&0xc0 != 0 {
+			return nil
+		}
+		p += 1 + l
+	}
+	if p+4 > len(q) {
+		return nil
+	}
+	p += 4 // qtype + qclass
+
+	resp := make([]byte, p)
+	copy(resp, q[:p])
+	// QR=1，保留 opcode 与 RD；AA/TC 清零。
+	resp[2] = 0x80 | (q[2] & 0x79)
+	// RA=1，设置 rcode。
+	resp[3] = 0x80 | byte(rcode&0x0f)
+	binary.BigEndian.PutUint16(resp[4:6], 1)  // QDCOUNT
+	binary.BigEndian.PutUint16(resp[6:8], 0)  // ANCOUNT
+	binary.BigEndian.PutUint16(resp[8:10], 0) // NSCOUNT
+	binary.BigEndian.PutUint16(resp[10:12], 0)
+	return resp
+}
+
+func dnsNoData(q []byte) []byte           { return dnsReply(q, 0) }
+func dnsError(q []byte, rcode int) []byte { return dnsReply(q, rcode) }
+
+// isSelfTarget 判断目标是否就是中继自己，避免回环。
+func (s *Server) isSelfTarget(hdr *protocol.Header) bool {
+	if s.ln == nil {
+		return false
+	}
+	tcpAddr, ok := s.ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	return hdr.Port == uint16(tcpAddr.Port) && hdr.IP().Equal(tcpAddr.IP)
+}
+
+func targetAddr(hdr *protocol.Header) string {
+	return net.JoinHostPort(hdr.IP().String(), strconv.Itoa(int(hdr.Port)))
+}
+
+func closeWrite(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+}
+
+// countingWriter 在转发的每一块数据上累加统计。
+// 不能等 io.Copy 返回后再加：长连接（下载、视频）期间界面会一直显示 0。
+type countingWriter struct {
+	dst io.Writer
+	n   *atomic.Int64
+}
+
+func (w countingWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if n > 0 {
+		w.n.Add(int64(n))
+	}
+	return n, err
+}

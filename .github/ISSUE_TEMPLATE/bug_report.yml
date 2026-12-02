@@ -1,0 +1,63 @@
+name: 报告问题
+description: 反馈 bug、提出新功能或询问用法
+title: "[类型] 简述一句话"
+labels: ["bug", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请先在下方搜索是否已有同类 issue，避免重复。
+
+  - type: dropdown
+    id: type
+    attributes:
+      label: 问题类型
+      options:
+        - 界面/交互问题
+        - 共享连不上 / 断流
+        - 性能问题（速度慢、占用高）
+        - 构建失败
+        - 崩溃 / 报错
+        - 新功能建议
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 描述你做的事和实际看到的结果
+      placeholder: |
+        1. 手机通过 USB 连电脑，开启 USB 调试
+        2. 选「免 Root 代理」，点「连接共享」
+        3. 手机上浏览器访问国内站点正常，但……
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你期望的结果
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: |
+        界面右下角的日志面板，或程序目录下的 rvt.log / rvt-crash.log。
+        贴之前请先删掉其中的个人路径与设备序列号。
+      render: shell
+    validations:
+      required: false
+
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      description: 操作系统、手机型号与系统版本、Go 版本（若涉及构建）
+      placeholder: Windows 11 23H2 / 小米 14 HyperOS / Android 14
+    validations:
+      required: false

@@ -1,0 +1,78 @@
+//go:build windows
+
+package ui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"github.com/jchv/go-webview2"
+)
+
+// dataPath 返回 WebView2 的用户数据目录。
+//
+// 不能在用 go-webview2 的默认值：它取 %APPDATA%\<exe 文件名>，也就是
+// ...\Roaming\rvt.exe —— 带扩展名的目录名不规范，而且一旦某个 WebView2
+// 子进程被强杀后锁住这个目录，后续启动会卡在环境初始化，窗口永远不出现。
+// 这里放到 %LOCALAPPDATA%\rvt\webview2，路径干净、专属于本程序。
+func dataPath() (string, error) {
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		// 极少见：本地账户环境变量缺失时退回临时目录，保证还能启动。
+		base = os.TempDir()
+	}
+	p := filepath.Join(base, "rvt", "webview2")
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+// openWebView2 用 WebView2 打开独立窗口。
+//
+// go-webview2 内嵌了一份 WebView2Loader.dll，无需用户额外安装 SDK；
+// Windows 10/11 自带 WebView2 Runtime，正常情况下开箱即用。
+func openWebView2(opt Options) error {
+	// 窗口、托盘图标、消息循环必须在同一个 OS 线程上：Go 的 goroutine
+	// 默认会在线程间迁移，一旦 CreateWindow 的线程和 Run 里 GetMessage
+	// 的线程不是同一个，窗口就收不到消息（白屏、托盘点了没反应）。
+	runtime.LockOSThread()
+
+	dp, err := dataPath()
+	if err != nil {
+		return fmt.Errorf("无法创建 WebView2 数据目录: %w", err)
+	}
+
+	w := webview2.NewWithOptions(webview2.WebViewOptions{
+		Debug:     false,
+		AutoFocus: true,
+		DataPath:  dp,
+		WindowOptions: webview2.WindowOptions{
+			Title:  opt.Title,
+			Width:  uint(opt.Width),
+			Height: uint(opt.Height),
+			Center: true,
+		},
+	})
+	if w == nil {
+		return fmt.Errorf("创建 WebView2 窗口失败（请确认系统已安装 WebView2 Runtime）")
+	}
+	defer w.Destroy()
+
+	w.SetSize(opt.Width, opt.Height, webview2.HintFixed)
+
+	// 托盘图标：有了它，关闭按钮才敢改成「隐藏到托盘」。
+	// 挂不上就什么都不改，关门即退出，不会出现「程序还在跑却找不到入口」。
+	if err := startTray(uintptr(w.Window())); err != nil {
+		fmt.Fprintf(os.Stderr, "托盘图标不可用，关闭窗口将直接退出: %v\n", err)
+	}
+
+	w.Navigate(opt.URL)
+	w.Run()
+	// 走到这里说明窗口被真正关掉（托盘菜单「退出」），不是隐藏。
+	// 留一行日志，方便排查「程序为什么没了」。
+	fmt.Fprintln(os.Stderr, "窗口已关闭，程序退出")
+	return nil
+}

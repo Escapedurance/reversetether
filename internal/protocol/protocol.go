@@ -1,0 +1,182 @@
+// Package protocol 定义反向网络共享隧道两端的握手与数据帧格式。
+//
+// 隧道走向：手机 (127.0.0.1:PORT) --adb reverse--> 电脑 (127.0.0.1:PORT)。
+// 手机侧为每条 TCP 流 / 每个 UDP 会话建立一条独立的隧道 TCP 连接，
+// 因此不存在多路复用的队头阻塞，也不需要额外的心跳保活。
+package protocol
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+)
+
+const (
+	// Magic 是握手前缀，用于快速拒绝非本协议的连接。
+	Magic = "RVTP"
+	// Version 是当前协议版本。
+	Version = 1
+)
+
+// 传输层协议号，取值与 IP 协议号保持一致，便于直接映射。
+const (
+	// ProtoICMP 是 ICMP。回显请求没有端口，握手头的 Port 字段填 0，
+	// 目标地址放在 Addr 里，载荷是一个完整的 ICMP 报文。
+	ProtoICMP uint8 = 1
+	ProtoTCP  uint8 = 6
+	ProtoUDP  uint8 = 17
+)
+
+// 地址族标识。
+const (
+	AddrIPv4 uint8 = 1
+	AddrIPv6 uint8 = 2
+)
+
+// 服务端应答状态。
+const (
+	StatusOK      uint8 = 0 // 已建立到目标的连接
+	StatusRefused uint8 = 1 // 目标主动拒绝
+	StatusFailed  uint8 = 2 // 目标不可达或超时
+)
+
+// 握手相关的错误。
+var (
+	ErrBadMagic   = errors.New("protocol: bad magic")
+	ErrBadVersion = errors.New("protocol: unsupported version")
+	ErrBadAddr    = errors.New("protocol: unknown address type")
+	ErrBadProto   = errors.New("protocol: unknown transport protocol")
+	ErrTooLarge   = errors.New("protocol: frame exceeds buffer")
+)
+
+// headerFixedLen 是 magic+version+proto+addrType 的固定长度。
+const headerFixedLen = 7
+
+// IP 返回握手地址的 net.IP 视图。
+func (h *Header) IP() net.IP {
+	if h.AddrType == AddrIPv6 {
+		return net.IP(h.Addr[:])
+	}
+	return net.IP(h.Addr[:4])
+}
+
+// AddrLen 返回该地址族的字节长度。
+func (h *Header) AddrLen() int {
+	if h.AddrType == AddrIPv6 {
+		return 16
+	}
+	return 4
+}
+
+// Header 描述一条流的握手信息。
+type Header struct {
+	Proto    uint8
+	AddrType uint8
+	Addr     [16]byte
+	Port     uint16
+}
+
+// NewHeader 根据目标地址构造握手。IPv4 目标使用 4 字节地址，其余按 IPv6 处理。
+func NewHeader(proto uint8, ip net.IP, port uint16) Header {
+	h := Header{Proto: proto, Port: port}
+	if v4 := ip.To4(); v4 != nil {
+		h.AddrType = AddrIPv4
+		copy(h.Addr[:4], v4)
+		return h
+	}
+	h.AddrType = AddrIPv6
+	copy(h.Addr[:], ip.To16())
+	return h
+}
+
+// Encode 序列化握手：IPv4 为 13 字节，IPv6 为 25 字节。
+func (h *Header) Encode() []byte {
+	alen := h.AddrLen()
+	b := make([]byte, headerFixedLen+alen+2)
+	copy(b[0:4], Magic)
+	b[4] = Version
+	b[5] = h.Proto
+	b[6] = h.AddrType
+	copy(b[7:7+alen], h.Addr[:alen])
+	binary.BigEndian.PutUint16(b[7+alen:], h.Port)
+	return b
+}
+
+// ReadHeader 从连接读取并校验握手。
+func ReadHeader(r io.Reader) (*Header, error) {
+	fixed := make([]byte, headerFixedLen)
+	if _, err := io.ReadFull(r, fixed); err != nil {
+		return nil, err
+	}
+	if string(fixed[0:4]) != Magic {
+		return nil, ErrBadMagic
+	}
+	if fixed[4] != Version {
+		return nil, ErrBadVersion
+	}
+	h := &Header{Proto: fixed[5], AddrType: fixed[6]}
+	if h.Proto != ProtoTCP && h.Proto != ProtoUDP && h.Proto != ProtoICMP {
+		return nil, ErrBadProto
+	}
+	var alen int
+	switch h.AddrType {
+	case AddrIPv4:
+		alen = 4
+	case AddrIPv6:
+		alen = 16
+	default:
+		return nil, ErrBadAddr
+	}
+	rest := make([]byte, alen+2)
+	if _, err := io.ReadFull(r, rest); err != nil {
+		return nil, err
+	}
+	copy(h.Addr[:], rest[:alen])
+	h.Port = binary.BigEndian.Uint16(rest[alen:])
+	return h, nil
+}
+
+// String 便于日志输出。
+func (h *Header) String() string {
+	switch h.Proto {
+	case ProtoUDP:
+		return fmt.Sprintf("udp %s", net.JoinHostPort(h.IP().String(), fmt.Sprint(h.Port)))
+	case ProtoICMP:
+		return fmt.Sprintf("icmp %s", h.IP().String())
+	default:
+		return fmt.Sprintf("tcp %s", net.JoinHostPort(h.IP().String(), fmt.Sprint(h.Port)))
+	}
+}
+
+// WriteFrame 写入一个带 2 字节长度前缀的 UDP 载荷。
+func WriteFrame(w io.Writer, payload []byte) error {
+	if len(payload) > 0xFFFF {
+		return ErrTooLarge
+	}
+	var hdr [2]byte
+	binary.BigEndian.PutUint16(hdr[:], uint16(len(payload)))
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
+}
+
+// ReadFrame 读取一个带长度前缀的 UDP 载荷并写入 buf，返回实际长度。
+// 返回的切片与 buf 共享底层数组。
+func ReadFrame(r io.Reader, buf []byte) ([]byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return nil, err
+	}
+	n := int(binary.BigEndian.Uint16(hdr[:]))
+	if n > len(buf) {
+		return nil, ErrTooLarge
+	}
+	if _, err := io.ReadFull(r, buf[:n]); err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
+}

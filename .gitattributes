@@ -1,0 +1,54 @@
+# 默认：文本文件入库统一存 LF，检出时按下方规则还原。
+# 这样无论贡献者用 core.autocrlf=true 还是 false，仓库里的字节都是一样的，
+# 避免 diff 噪声和"某人改一行整个文件都变"的经典问题。
+* text=auto eol=lf
+
+# Shell 脚本：必须是 LF。
+# CRLF 会让 Linux/macOS 上的 `#!/usr/bin/env bash` 报
+# "bad interpreter: /usr/bin/env: bash^M"，脚本直接跑不起来。
+*.sh text eol=lf
+*.bash text eol=lf
+
+# Windows 批处理与脚本：必须 CRLF。
+# cmd.exe / wscript.exe 对 LF-only 的 .cmd/.bat/.vbs 兼容性并不可靠，
+# 局部块（label/goto）与续行符在不同版本上行为不一致。
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.vbs text eol=crlf
+
+# Go 源码：强制 LF，并按 gofmt 的行尾惯例。
+*.go text eol=lf
+
+# 前端源码与配置。
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.txt text eol=lf
+
+# 二进制：禁止任何行尾转换。
+*.exe binary
+*.dll binary
+*.syso binary
+*.aar binary
+*.apk binary
+*.jar binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
