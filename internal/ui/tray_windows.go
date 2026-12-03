@@ -273,7 +273,14 @@ func (t *trayState) hide() {
 	t.hiddenTip = true
 	// 第一次隐藏给个气泡提示：否则用户会以为程序被关掉了，
 	// 反复双击图标又「没反应」（其实窗口已经在托盘里）。
-	t.balloon("共享仍在运行", "双击托盘图标可重新打开窗口，右键可退出。")
+	t.balloon("已收进托盘", "双击托盘图标打开界面，右键可退出。")
+}
+
+// hideToTray 把主窗口收进托盘；托盘没建起来时什么都不做。
+func hideToTray() {
+	if activeTray != nil {
+		activeTray.hide()
+	}
 }
 
 // balloon 弹一个托盘气泡提示。

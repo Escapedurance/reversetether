@@ -20,6 +20,12 @@ type Options struct {
 	// Width / Height 是初始尺寸。
 	Width  int
 	Height int
+	// StartHidden 表示窗口建好后立刻收进托盘，不显示在桌面上。
+	//
+	// 界面是 WebView2，建窗口就必然拉起一整套 Chromium 子进程；
+	// 但「建了」和「让用户看见」是两件事 —— 启动时用户只是想让它在后台待命，
+	// 弹一个窗口出来只会碍事。托盘图标照样在，点它就能把窗口叫回来。
+	StartHidden bool
 }
 
 // Open 打开界面窗口。

@@ -10,3 +10,6 @@ func RedirectOutput() error { return nil }
 
 // EnsureHiddenConsole 在非 Windows 平台上没有意义。
 func EnsureHiddenConsole() {}
+
+// HideVisibleConsole 在非 Windows 平台上没有意义。
+func HideVisibleConsole() bool { return false }

@@ -10,6 +10,9 @@
 //
 // Windows 上以 GUI 子系统编译（-H=windowsgui），双击运行不会弹出控制台窗口，
 // 因此所有错误都通过系统消息框告知用户。
+//
+// 启动后默认只在系统托盘待命，不弹界面窗口（`-show` 可改为一启动就打开）。
+// 托盘图标不可用时退回「有窗口」的行为，不会让程序变成找不到入口的后台进程。
 package main
 
 import (
@@ -46,9 +49,17 @@ const (
 )
 
 func main() {
+	// 第一件事：如果这个进程被系统配了一个可见的控制台窗口，先把它藏掉。
+	//
+	// 正式产物是 GUI 子系统，双击不会开控制台；但只要有人用裸 `go build`
+	// 手工编译（漏了 -H=windowsgui），双击就会留下一个黑窗口。
+	// 链接参数在运行期补不回来，窗口却能补藏，用户不该为构建方式买单。
+	hidOwnConsole := ui.HideVisibleConsole()
+
 	var (
 		addr    = flag.String("addr", "127.0.0.1:8787", "界面服务监听地址")
 		noWin   = flag.Bool("no-window", false, "只启动服务，不打开窗口")
+		show    = flag.Bool("show", false, "启动时直接显示窗口；默认只在托盘待命")
 		port    = flag.Int("port", app.DefaultTunnelPort, "隧道端口")
 		proxy   = flag.Int("proxy", app.DefaultProxyPort, "HTTP 代理端口")
 		dns     = flag.String("dns", "", "上游 DNS，留空自动探测")
@@ -90,7 +101,7 @@ func main() {
 	// GUI 子系统下没有控制台。先给本进程分配一个隐藏的真实控制台，
 	// 让子进程（adb）继承它与手动在终端执行时一致的控制台环境——
 	// 没有控制台时 adb server 会让 USB 通道在十几秒后失效。
-	hadConsole := ui.IsConsoleAttached()
+	hadConsole := ui.IsConsoleAttached() && !hidOwnConsole
 	ui.EnsureHiddenConsole()
 
 	// 标准输出仍然落盘：GUI 启动时原本的 stdout 不可用。
@@ -249,10 +260,11 @@ func main() {
 	}
 
 	if err := ui.Open(ui.Options{
-		URL:    url,
-		Title:  appTitle,
-		Width:  1120,
-		Height: 780,
+		URL:         url,
+		Title:       appTitle,
+		Width:       1120,
+		Height:      780,
+		StartHidden: !*show,
 	}); err != nil {
 		// 窗口打不开时退回到浏览器。
 		ui.Alertf(appTitle, "打开界面窗口失败: %v\n\n已改为用浏览器打开。", err)

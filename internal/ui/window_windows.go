@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
+	"unsafe"
 
 	"github.com/jchv/go-webview2"
 )
@@ -65,14 +67,44 @@ func openWebView2(opt Options) error {
 
 	// 托盘图标：有了它，关闭按钮才敢改成「隐藏到托盘」。
 	// 挂不上就什么都不改，关门即退出，不会出现「程序还在跑却找不到入口」。
-	if err := startTray(uintptr(w.Window())); err != nil {
-		fmt.Fprintf(os.Stderr, "托盘图标不可用，关闭窗口将直接退出: %v\n", err)
+	trayErr := startTray(uintptr(w.Window()))
+	trayReady := trayErr == nil
+	if !trayReady {
+		fmt.Fprintf(os.Stderr, "托盘图标不可用，关闭窗口将直接退出: %v\n", trayErr)
 	}
 
 	w.Navigate(opt.URL)
+
+	// 启动即隐藏：窗口刚建出来是可见的，Chromium 初始化过程中还可能再
+	// ShowWindow 一次，所以不能只调一次 SW_HIDE —— 这里盯两秒，
+	// 第一次看到它可见就收进托盘，之后不再干预用户的操作。
+	if opt.StartHidden && trayReady {
+		go settleHidden(w.Window())
+	}
+
 	w.Run()
 	// 走到这里说明窗口被真正关掉（托盘菜单「退出」），不是隐藏。
 	// 留一行日志，方便排查「程序为什么没了」。
 	fmt.Fprintln(os.Stderr, "窗口已关闭，程序退出")
 	return nil
+}
+
+// settleHidden 在窗口刚建好的几秒内把主窗口收进托盘。
+//
+// 只在第一次「看到它可见」时动手，然后立刻返回：用户之后从托盘点开窗口，
+// 这个循环早已退出，不会再把它藏回去。
+func settleHidden(raw unsafe.Pointer) {
+	hwnd := uintptr(raw)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(120 * time.Millisecond)
+		if r, _, _ := procIsWindowVisible.Call(hwnd); r == 0 {
+			continue
+		}
+		hideToTray()
+		return
+	}
+	// 三秒都没见到窗口可见：可能是 WebView2 初始化格外慢，
+	// 记一行日志说明「这次没能自动收起」，免得用户以为程序没反应。
+	fmt.Fprintln(os.Stderr, "启动时未能自动收进托盘，窗口保持可见")
 }
