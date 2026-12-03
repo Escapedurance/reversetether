@@ -1,7 +1,10 @@
-// Package legacy 保存了旧版基于 APK 的实现，仅作历史参考。
+// Package legacy 是手机端 App 的 Go 核心与旧版 APK 工程。
+//
+// core/ 经 gomobile bind 编译成 core.aar，最终打进 rvt-tether.apk 的 libgojni.so，
+// 是「全隧道（App 模式）」实际运行的数据面——不是仅供阅读的历史代码，
+// 改动它会直接影响手机端行为。android/ 是对应的 Gradle 工程。
 //
 // 它是独立 module，不参与主 module 的构建与测试。
-// 需要查看旧实现时进入本目录阅读 README.md。
 module github.com/Escapedurance/reversetether/legacy
 
 go 1.27.3

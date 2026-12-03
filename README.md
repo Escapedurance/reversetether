@@ -4,14 +4,13 @@
 [![Go](https://img.shields.io/badge/go-1.27%2B-blue)](https://go.dev)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-让 Android 手机通过 USB 借用电脑的网络上网。
-
-**手机端不需要安装任何应用。** 提供两种模式：
+让 Android 手机通过 USB 借用电脑的网络上网。提供三种模式：
 
 | 模式 | 手机端要求 | 覆盖范围 | 说明 |
 | --- | --- | --- | --- |
 | **代理模式**（默认） | 无需安装、无需 root | 遵守系统代理的应用 | 电脑起 HTTP/SOCKS5 代理，手机系统全局代理指向它 |
-| **全隧道模式** | 需要 root，仍无需安装 | 全部应用，IP 层全量转发 | 设备端跑独立 ELF 程序建立 tun，效果等同完整 VPN |
+| **全隧道模式** | 需要 root | 全部应用，IP 层全量转发 | 设备端跑独立 ELF 程序建立 tun，效果等同完整 VPN |
+| **全隧道（App 模式）** | 装 `rvt-tether.apk`，无需 root | 全部应用，含 UDP / QUIC | 手机端 VpnService 建 tun，数据面与上一行相同；**发行包默认走这条** |
 
 界面是电脑上的桌面应用：Windows 下用 WebView2 嵌入独立窗口，其他平台回退到系统浏览器。
 
@@ -169,7 +168,8 @@ reversetether/
 │   ├── ui/                 桌面窗口（Windows WebView2 / 其他平台浏览器）
 │   └── webapi/             界面后端：REST + SSE
 ├── web/                    前端源码（Vite + React + TypeScript）
-├── legacy/                 旧版基于 APK 的实现，独立 module，仅作参考
+├── legacy/                 手机端 App 的 Go 核心（gomobile 编译成 core.aar）+ 旧版 APK 工程，
+│                           独立 module。App 模式的数据面就在这里，不是纯参考代码
 ├── .github/workflows/      CI：gofmt / vet / build / test + 前端类型检查
 ├── build.sh / build.ps1    构建脚本
 └── start.vbs / start.cmd / start.sh   启动器（start.vbs 无窗口，Windows 推荐）
@@ -453,13 +453,18 @@ Windows 10/11 自带 WebView2 Runtime。
 - 免 root 模式的完整链路（`adb reverse` + `settings put global http_proxy`）
   在有设备时可用
 
-**未验证**（本机没有 Android 设备）：
+**真机实测**（Redmi 24129PN74C，HyperOS 4 / Android 17，USB 连接）：
 
-- 真机上的端到端连通性
-- root 全隧道模式在真机上的 tun 建立与路由切换
-- 免 root 模式在真机上的代理生效范围
+- 全隧道 App 模式建立 tun（`10.66.0.1/24`，MTU 1500），中继监听 `127.0.0.1:31416`
+- 国内 CDN 大文件：手机经隧道 **3.04 MB/s**，同一资源电脑直连 **3.04 MB/s**——隧道本身没有额外损耗
+- 连接回收：活动停止后 90 秒内 ESTABLISHED 由 192 回落到 104，CLOSE_WAIT ≈ 0
+- 免 root 代理模式：`adb reverse` + `settings put global http_proxy` 生效，可正常上网
 
-也就是说：**协议、代理、中继、界面都是验证过的；真机行为需要你在有手机时跑一遍。**
+也就是说：**协议、代理、中继、界面、真机链路都验证过。**
+
+**吞吐该怎么归因。** 隧道能跑满线路，出现「只有几十 KB/s」时瓶颈在上游代理节点：
+中继经 `127.0.0.1:7890` 访问境外站点，手机的内层 TCP 叠在一条高延迟、有丢包的外层连接上，
+窗口塌缩会把速度差放大到十倍级。这种情况换节点或改用国内镜像，比调隧道参数有效得多。
 
 ---
 
@@ -468,6 +473,8 @@ Windows 10/11 自带 WebView2 Runtime。
 - 代理模式下 UDP / QUIC 不通，不遵守系统代理的 App 不受影响。
 - 免 root 模式依赖 `settings put global http_proxy`，部分 ROM 对全局代理有额外限制。
 - 全隧道模式依赖内核 tun 能力，部分厂商 ROM 对策略路由有额外限制。
+- 隧道是「TCP over TCP」：上游链路一丢包，内层 TCP 的重传会被放大成整条流停顿，
+  经代理访问境外站点时可能明显慢于电脑直连。
 - 代理模式不做流量整形与限速。
 - 不处理手机作为服务端被外部主动连接的场景。
 

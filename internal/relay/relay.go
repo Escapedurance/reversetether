@@ -302,7 +302,12 @@ func (s *Server) dial(target string) (net.Conn, error) {
 	// 取一次快照：同一条连接里不能前半程走直连、后半程走代理。
 	up := s.Upstream()
 	if up == "" {
-		return s.dialer.Dial("tcp", target)
+		conn, err := s.dialer.Dial("tcp", target)
+		if err != nil {
+			return nil, err
+		}
+		tuneConn(conn)
+		return conn, nil
 	}
 
 	conn, err := s.dialer.Dial("tcp", up)
@@ -348,6 +353,7 @@ func (s *Server) dial(target string) (net.Conn, error) {
 	s.noteProxySuccess()
 
 	_ = conn.SetDeadline(time.Time{})
+	tuneConn(conn)
 	return &bufferedConn{Conn: conn, r: br}, nil
 }
 
@@ -416,6 +422,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			return err
 		}
+		// adb reverse 上来的连接承载着手机侧全部内层 TCP，
+		// 缓冲太小会直接把吞吐钉在几十 KB/s。
+		tuneConn(conn)
 		go s.handle(conn)
 	}
 }
