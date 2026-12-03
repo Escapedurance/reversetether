@@ -11,8 +11,8 @@
 // Windows 上以 GUI 子系统编译（-H=windowsgui），双击运行不会弹出控制台窗口，
 // 因此所有错误都通过系统消息框告知用户。
 //
-// 启动后默认只在系统托盘待命，不弹界面窗口（`-show` 可改为一启动就打开）。
-// 托盘图标不可用时退回「有窗口」的行为，不会让程序变成找不到入口的后台进程。
+// 手动启动时照常打开界面窗口；只有开机自启（-autostart）或显式 -hidden
+// 才收进托盘，因为那两种场景弹窗只会碍事。
 package main
 
 import (
@@ -59,7 +59,7 @@ func main() {
 	var (
 		addr    = flag.String("addr", "127.0.0.1:8787", "界面服务监听地址")
 		noWin   = flag.Bool("no-window", false, "只启动服务，不打开窗口")
-		show    = flag.Bool("show", false, "启动时直接显示窗口；默认只在托盘待命")
+		hidden  = flag.Bool("hidden", false, "启动时不显示窗口，只留托盘图标")
 		port    = flag.Int("port", app.DefaultTunnelPort, "隧道端口")
 		proxy   = flag.Int("proxy", app.DefaultProxyPort, "HTTP 代理端口")
 		dns     = flag.String("dns", "", "上游 DNS，留空自动探测")
@@ -264,7 +264,7 @@ func main() {
 		Title:       appTitle,
 		Width:       1120,
 		Height:      780,
-		StartHidden: !*show,
+		StartHidden: *hidden || *autoStarted,
 	}); err != nil {
 		// 窗口打不开时退回到浏览器。
 		ui.Alertf(appTitle, "打开界面窗口失败: %v\n\n已改为用浏览器打开。", err)
