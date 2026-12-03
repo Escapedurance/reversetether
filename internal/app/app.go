@@ -97,6 +97,21 @@ type Manager struct {
 	// adbWarnAt 是上一次因「找不到 adb / adb 调用失败」写日志的时间，
 	// 用于节流：刷新是每 8 秒一次，不节流会把日志面板刷满。
 	adbWarnAt time.Time
+
+	// openDevice 建立设备连接。生产环境是 openRealDevice，
+	// 测试里替换成假实现，从而在不插手机的情况下跑通启停流程。
+	openDevice deviceOpener
+}
+
+// device 按序列号建立设备连接；openDevice 未注入时退回真实 adb。
+//
+// 单独包一层是为了让零值 Manager 也能工作：测试里偶尔会直接构造
+// Manager{} 而不是走 New()。
+func (m *Manager) device(serial string) (device, error) {
+	if m.openDevice == nil {
+		return openRealDevice(serial)
+	}
+	return m.openDevice(serial)
 }
 
 // session 是一次正在运行的共享会话。
@@ -121,6 +136,7 @@ type session interface {
 func New() *Manager {
 	m := &Manager{
 		hub:          logs.New(),
+		openDevice:   openRealDevice,
 		apkInstalled: map[string]bool{},
 		apkChecked:   map[string]bool{},
 		cfg: api.Config{
@@ -171,7 +187,7 @@ func (m *Manager) Serial() string {
 // 而每查一次都要起 adb 进程——USB 通道不稳定时高频查询会把它压垮。
 // 因此只在设备状态发生变化时才重新读取详细信息。
 func (m *Manager) RefreshDevices() []adb.Device {
-	client, err := adb.New(m.Serial())
+	client, err := m.device(m.Serial())
 	if err != nil {
 		// 以前这里是静默返回缓存，界面上只表现为「未检测到设备」，
 		// 用户完全看不出真正原因是找不到 adb —— 日志里必须留下依据。
@@ -223,7 +239,7 @@ func (m *Manager) RefreshDevices() []adb.Device {
 		// 必须用设备自己的序列号建 client。
 		// 复用外层那个 client 时它的 serial 可能还是空（首轮刷新尚未选中设备），
 		// adb 命令不带 -s 在有多个 transport 时会直接失败，属性就永远是空值。
-		dc, derr := adb.New(list[i].Serial)
+		dc, derr := m.device(list[i].Serial)
 		if derr != nil {
 			continue
 		}
@@ -297,7 +313,7 @@ func (m *Manager) ensureAPKChecked(serial string) {
 		return
 	}
 
-	dc, err := adb.New(serial)
+	dc, err := m.device(serial)
 	if err != nil {
 		return
 	}
@@ -335,7 +351,7 @@ func (m *Manager) cachedHasAPK(serial string) bool {
 //
 // 这里直接看进程而不是缓存里的"包是否安装"：pm 查询失败时缓存会
 // 一直记为未安装，残留的隧道就会被漏掉。
-func stopTunnelApp(hub *logs.Hub, client *adb.Client, why string) bool {
+func stopTunnelApp(hub *logs.Hub, client device, why string) bool {
 	if client == nil || !client.APKRunning(apkPackage) {
 		return false
 	}
@@ -451,6 +467,31 @@ func (m *Manager) AvailableModes() []api.ModeInfo {
 	return infos
 }
 
+// normalizeStartRequest 把请求补齐成一份可直接执行的配置。
+//
+// 端口和等待时间允许调用方留空（0 表示用默认值），负数一律视为 0：
+// 界面上把「等待设备」拖到最左边时可能传出负值，直接拿去 sleep 会 panic。
+func normalizeStartRequest(req api.StartRequest) api.Config {
+	cfg := api.Config{
+		Mode:    req.Mode,
+		Port:    req.Port,
+		Proxy:   req.Proxy,
+		DNS:     req.DNS,
+		WaitSec: req.WaitSec,
+		Serial:  req.Serial,
+	}
+	if cfg.Port <= 0 {
+		cfg.Port = DefaultTunnelPort
+	}
+	if cfg.Proxy <= 0 {
+		cfg.Proxy = DefaultProxyPort
+	}
+	if cfg.WaitSec < 0 {
+		cfg.WaitSec = 0
+	}
+	return cfg
+}
+
 // Start 按指定模式启动共享。
 func (m *Manager) Start(req api.StartRequest) error {
 	m.mu.Lock()
@@ -474,23 +515,7 @@ func (m *Manager) Start(req api.StartRequest) error {
 		m.mu.Unlock()
 	}()
 
-	cfg := api.Config{
-		Mode:    req.Mode,
-		Port:    req.Port,
-		Proxy:   req.Proxy,
-		DNS:     req.DNS,
-		WaitSec: req.WaitSec,
-		Serial:  req.Serial,
-	}
-	if cfg.Port <= 0 {
-		cfg.Port = DefaultTunnelPort
-	}
-	if cfg.Proxy <= 0 {
-		cfg.Proxy = DefaultProxyPort
-	}
-	if cfg.WaitSec < 0 {
-		cfg.WaitSec = 0
-	}
+	cfg := normalizeStartRequest(req)
 
 	var (
 		sess session
@@ -564,7 +589,7 @@ func (m *Manager) CleanupStaleProxy() (string, error) {
 		return "", nil
 	}
 
-	client, err := adb.New(m.Serial())
+	client, err := m.device(m.Serial())
 	if err != nil {
 		// 没有 adb，静默跳过：这不是错误。
 		return "", nil
@@ -751,7 +776,7 @@ func (m *Manager) computeSpeed(up, down int64) (int64, int64) {
 type proxySession struct {
 	hub       *logs.Hub
 	proxy     *proxy.Server
-	client    *adb.Client
+	client    device
 	port      int
 	socksPort int
 	started   time.Time
@@ -778,7 +803,7 @@ type proxySession struct {
 const linkCheckTTL = 2 * time.Second
 
 func (m *Manager) startProxy(cfg api.Config) (session, error) {
-	client, err := adb.New(cfg.Serial)
+	client, err := m.device(cfg.Serial)
 	if err != nil {
 		return nil, err
 	}
@@ -905,7 +930,7 @@ func (m *Manager) startProxy(cfg api.Config) (session, error) {
 //
 // adb reverse 的建立是异步的，命令返回后设备侧监听可能还没就绪，
 // 需要给一点时间。
-func waitReverseReady(client *adb.Client, port int, timeout time.Duration) error {
+func waitReverseReady(client device, port int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		if client.CanReachHostPort(port) {
@@ -923,7 +948,7 @@ func waitReverseReady(client *adb.Client, port int, timeout time.Duration) error
 //
 // 设备刚从掉线恢复时，settings 服务往往还没完全就绪，
 // 第一次失败不代表配置真的不行。
-func setProxyWithRetry(client *adb.Client, port int, attempts int) error {
+func setProxyWithRetry(client device, port int, attempts int) error {
 	var lastErr error
 	for i := 0; i < attempts; i++ {
 		if i > 0 {
@@ -975,7 +1000,7 @@ func (s *proxySession) Stop() error {
 //
 // 返回 true 表示已经确认清除（或本来就没有）。
 // 返回 false 表示 3 次都没能清掉，调用方应当提示用户。
-func clearProxyVerified(client *adb.Client, want string) bool {
+func clearProxyVerified(client device, want string) bool {
 	for i := 0; i < 3; i++ {
 		client.ClearGlobalProxy()
 		cur := client.GlobalProxy()
@@ -1196,7 +1221,7 @@ func (s *proxySession) refreshLinkStatus() api.LinkStatus {
 type tunnelSession struct {
 	hub    *logs.Hub
 	relay  *relay.Server
-	client *adb.Client
+	client device
 	port   int
 	agent  string
 	cancel context.CancelFunc
@@ -1221,7 +1246,7 @@ type tunnelSession struct {
 //
 // 这两条不满足时，中继本身是通的，但 Twitter / Play / WhatsApp 这类
 // 会主动检查系统网络状态的 App 仍会显示「无网络」。
-func (m *Manager) warnPhoneNetwork(client *adb.Client) {
+func (m *Manager) warnPhoneNetwork(client device) {
 	if mode, err := client.Shell("settings", "get", "global", "private_dns_mode"); err == nil {
 		mode = strings.TrimSpace(mode)
 		if mode != "" && mode != "off" {
@@ -1243,7 +1268,7 @@ func (m *Manager) warnPhoneNetwork(client *adb.Client) {
 //
 // 与 root 模式的差别只在"谁来建 tun"：中继、协议、DNS 全部复用，
 // 所以代理模式下能访问的东西这里都能访问，而且多覆盖了 UDP/QUIC。
-func (m *Manager) startAPK(client *adb.Client, cfg api.Config) (session, error) {
+func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 	// 清掉上一次代理模式留下的系统代理：它和 tun 同时存在时，
 	// 部分应用的请求会先被代理抢走，表现为"隧道通了但某些应用没网"。
 	if cur := client.GlobalProxy(); cur != "" {
@@ -1349,7 +1374,7 @@ func (m *Manager) startAPK(client *adb.Client, cfg api.Config) (session, error) 
 }
 
 func (m *Manager) startTunnel(cfg api.Config) (session, error) {
-	client, err := adb.New(cfg.Serial)
+	client, err := m.device(cfg.Serial)
 	if err != nil {
 		return nil, err
 	}

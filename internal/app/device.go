@@ -1,0 +1,67 @@
+package app
+
+import "github.com/Escapedurance/reversetether/internal/adb"
+
+// device 是编排层真正用到的 adb 能力。
+//
+// 之所以在这里再定义一层接口，而不是让 app 直接依赖 *adb.Client：
+// *adb.Client 的每个方法都会起一个 adb 进程，或者去改手机上的真实设置。
+// 只要编排层攥着具体类型，Start / Stop 这两条最容易出错的路径就没法写
+// 单测——而历史缺陷（残留系统代理、端口反转没拆、会话重复启动）恰好全在
+// 这两条路径上，只能靠真机复现。
+//
+// 接口只列出 app 实际调用的方法，不追求覆盖 Client 全集：宽接口的假实现
+// 要写一堆没人用的桩，反而让测试变脆。
+type device interface {
+	// 设备身份与枚举。
+	Serial() string
+	Select() error
+	Devices() []adb.Device
+	Snapshot() adb.DeviceSnapshot
+
+	// 连接与等待。
+	WaitForDevice(seconds int, onStep func(string)) error
+
+	// 设备内执行。
+	Shell(args ...string) (string, error)
+	Push(local, remote string) error
+	Chmod(remote string, mode string) error
+	HasRoot() bool
+	Prop(name string) string
+
+	// 端口反转。
+	Reverse(port int) error
+	HasReverse(port int) bool
+	RemoveReverse(port int)
+
+	// 系统代理。
+	SetGlobalProxy(host string, port int) error
+	GlobalProxy() string
+	GlobalProxyChecked() (string, bool)
+	ClearGlobalProxy()
+
+	// 手机端 App。
+	HasPackage(pkg string) bool
+	LaunchTetherApp(pkg string, port int, dns string) (string, error)
+	APKRunning(pkg string) bool
+	ForceStopPackage(pkg string)
+	ForceStopPackageChecked(pkg string) error
+	APKTunnelUp(pkg string) bool
+	KillRoot(pattern string)
+
+	// 网络可达性。
+	HasDefaultNetwork() bool
+	CanReachHostPort(port int) bool
+}
+
+// deviceOpener 按序列号建立一个设备连接。
+type deviceOpener func(serial string) (device, error)
+
+// openRealDevice 是生产环境使用的实现，直接落到 adb 命令行。
+func openRealDevice(serial string) (device, error) {
+	c, err := adb.New(serial)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
