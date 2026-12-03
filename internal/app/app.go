@@ -64,6 +64,15 @@ const (
 	cleanDoTName = "dns.google"
 )
 
+// 残留代理清理里的两处重试间隔。
+//
+// 提成变量只为让测试把窗口压到 0：真实间隔下「没有设备」和「读不到代理」
+// 两条分支要各等 5 秒和 1.5 秒，一个用例就吃掉大半秒。
+var (
+	cleanupSelectRetry    = 500 * time.Millisecond
+	cleanupProxyReadRetry = 300 * time.Millisecond
+)
+
 // Manager 管理共享会话的生命周期。
 type Manager struct {
 	hub *logs.Hub
@@ -101,6 +110,30 @@ type Manager struct {
 	// openDevice 建立设备连接。生产环境是 openRealDevice，
 	// 测试里替换成假实现，从而在不插手机的情况下跑通启停流程。
 	openDevice deviceOpener
+
+	// ensureADBServer 拉起 adb 服务端。启动时它和残留代理清理是并行的，
+	// 服务端没就绪时第一条 adb 命令会拿到 "error: closed"。
+	// 单独抽出来是为了让清理逻辑能在没有任何 adb 的测试里跑。
+	ensureADBServer func() error
+
+	// portListening 探测本机端口是否有人监听，用于识别「另一个实例还活着」。
+	portListening func(addr string) bool
+}
+
+// ensureServer 拉起 adb 服务端；未注入时退回真实实现。
+func (m *Manager) ensureServer() error {
+	if m.ensureADBServer == nil {
+		return adb.EnsureServer()
+	}
+	return m.ensureADBServer()
+}
+
+// portAlive 判断本机端口是否在监听；未注入时退回真实探测。
+func (m *Manager) portAlive(addr string) bool {
+	if m.portListening == nil {
+		return probeTCP(addr)
+	}
+	return m.portListening(addr)
 }
 
 // device 按序列号建立设备连接；openDevice 未注入时退回真实 adb。
@@ -135,10 +168,12 @@ type session interface {
 // New 创建一个管理器。
 func New() *Manager {
 	m := &Manager{
-		hub:          logs.New(),
-		openDevice:   openRealDevice,
-		apkInstalled: map[string]bool{},
-		apkChecked:   map[string]bool{},
+		hub:             logs.New(),
+		openDevice:      openRealDevice,
+		ensureADBServer: adb.EnsureServer,
+		portListening:   probeTCP,
+		apkInstalled:    map[string]bool{},
+		apkChecked:      map[string]bool{},
 		cfg: api.Config{
 			Mode:    api.ModeProxy,
 			Port:    DefaultTunnelPort,
@@ -229,11 +264,34 @@ func (m *Manager) RefreshDevices() []adb.Device {
 
 		m.mu.Lock()
 		tries := m.detailTries[list[i].Serial]
+		cached, cachedOK := m.cachedDetailLocked(list[i].Serial)
 		m.mu.Unlock()
 
 		complete := list[i].Model != "" && list[i].Android != "" && list[i].ABI != ""
-		if complete || (!changed && tries >= 3) {
+		if complete {
 			continue
+		}
+
+		// 已经读到过完整详情、且这次列表没变化时，直接沿用上次的值。
+		//
+		// adb devices -l 只带回 model，Android 版本、ABI、root 状态都不会带，
+		// 所以「新枚举出来的设备」看上去永远是信息不全的；只看 complete 的话，
+		// 每 8 秒一轮的刷新都会重跑一次 Snapshot（getprop 加一次 su 探测），
+		// 正是注释里说的「把脆弱的 ADB 通道压垮」。
+		//
+		// 注意不能只是跳过——跳过后返回给界面的仍是没详情的那份列表，
+		// 界面上的系统版本和 ABI 会一会有一会没有。必须把缓存值补回去。
+		if !changed {
+			if cachedOK {
+				list[i].Model = cached.Model
+				list[i].Android = cached.Android
+				list[i].ABI = cached.ABI
+				list[i].Rooted = cached.Rooted
+				continue
+			}
+			if tries >= 3 {
+				continue
+			}
 		}
 
 		// 必须用设备自己的序列号建 client。
@@ -283,6 +341,21 @@ func (m *Manager) RefreshDevices() []adb.Device {
 	}
 	m.mu.Unlock()
 	return list
+}
+
+// cachedDetailLocked 取出缓存里这台设备的详情，机型/系统/ABI 齐全才算有效。
+// 调用方必须持有 m.mu。
+func (m *Manager) cachedDetailLocked(serial string) (adb.Device, bool) {
+	for _, d := range m.devices {
+		if d.Serial != serial {
+			continue
+		}
+		if d.Model != "" && d.Android != "" && d.ABI != "" {
+			return d, true
+		}
+		return adb.Device{}, false
+	}
+	return adb.Device{}, false
 }
 
 // warnADB 把 adb 相关故障写进日志，最多每分钟一条。
@@ -599,7 +672,7 @@ func (m *Manager) CleanupStaleProxy() (string, error) {
 	// 服务端还没就绪时第一条 adb 命令常拿到 "error: closed"，
 	// 以前它被当成「手机上没代理」直接返回 —— 残留代理永远清不掉，
 	// 手机就一直挂在死端口上断网。
-	_ = adb.EnsureServer()
+	_ = m.ensureServer()
 	// 服务端刚拉起时设备枚举还没完成，只试一次很容易扑空，
 	// 于是整个清理被静默跳过。给足 5 秒窗口。
 	var selErr error
@@ -607,7 +680,7 @@ func (m *Manager) CleanupStaleProxy() (string, error) {
 		if selErr = client.Select(); selErr == nil {
 			break
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(cleanupSelectRetry)
 	}
 	if selErr != nil {
 		// 没有可用设备，静默跳过。
@@ -633,7 +706,7 @@ func (m *Manager) CleanupStaleProxy() (string, error) {
 		if cur, readOK = client.GlobalProxyChecked(); readOK {
 			break
 		}
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(cleanupProxyReadRetry)
 	}
 	if !readOK {
 		m.hub.Warn("读取手机系统代理失败，无法判断是否需要清理残留（手机可能仍指向失效代理，导致无法上网）")
@@ -663,8 +736,7 @@ func (m *Manager) CleanupStaleProxy() (string, error) {
 	// 早期版本没有这一步，第二个实例启动时会把第一个实例的代理直接清掉，
 	// 用户看到的现象是「多点了一下图标，手机就断网了」。
 	if host, _, err := net.SplitHostPort(cur); err == nil && (host == "127.0.0.1" || host == "localhost") {
-		if conn, derr := net.DialTimeout("tcp", cur, 300*time.Millisecond); derr == nil {
-			_ = conn.Close()
+		if m.portAlive(cur) {
 			m.hub.Info("手机仍指向 %s，且该端口在本机处于监听状态，判定为其他实例在用，跳过清理", cur)
 			return "", nil
 		}

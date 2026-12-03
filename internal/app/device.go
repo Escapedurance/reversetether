@@ -1,6 +1,11 @@
 package app
 
-import "github.com/Escapedurance/reversetether/internal/adb"
+import (
+	"net"
+	"time"
+
+	"github.com/Escapedurance/reversetether/internal/adb"
+)
 
 // device 是编排层真正用到的 adb 能力。
 //
@@ -64,4 +69,17 @@ func openRealDevice(serial string) (device, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// probeTCP 判断本机某个地址是否有人监听。
+//
+// 用于「手机上残留的代理端口其实还有另一个实例在服务」这个判定：
+// 只要本机还连得上，就说明那个代理是活的，不能当残留清掉。
+func probeTCP(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }

@@ -34,10 +34,16 @@ type fakeDevice struct {
 	canReach bool
 
 	// 故障注入。
-	openErr      error
-	reverseErr   error
-	setProxyFail bool
-	clearFail    bool
+	openErr       error
+	reverseErr    error
+	setProxyFail  bool
+	clearFail     bool
+	selectErr     error
+	proxyReadFail bool
+
+	// snapshot 覆盖 Snapshot 的返回值；snapshotSet 为 false 时用 devices[0] 的默认值。
+	snapshot    adb.DeviceSnapshot
+	snapshotSet bool
 
 	calls []string
 }
@@ -89,18 +95,31 @@ func (f *fakeDevice) Select() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("Select")
-	return nil
+	return f.selectErr
 }
 
 func (f *fakeDevice) Devices() []adb.Device {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.devices
+	// 必须返回副本：真实的 Client.Devices() 每次都重新解析 adb 输出，
+	// 调用方往里写详情不会回灌到下一次枚举。若这里直接返回 f.devices，
+	// RefreshDevices 的「补详情」会顺手改掉源数据，把「重复读详情」的
+	// 缺陷掩盖过去。
+	if f.devices == nil {
+		return nil
+	}
+	out := make([]adb.Device, len(f.devices))
+	copy(out, f.devices)
+	return out
 }
 
 func (f *fakeDevice) Snapshot() adb.DeviceSnapshot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.record("Snapshot")
+	if f.snapshotSet {
+		return f.snapshot
+	}
 	return adb.DeviceSnapshot{
 		Device:  f.devices[0],
 		Android: "14",
@@ -196,6 +215,10 @@ func (f *fakeDevice) GlobalProxy() string {
 func (f *fakeDevice) GlobalProxyChecked() (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.proxyReadFail {
+		// 模拟 settings 服务没就绪：命令失败，读不到值。
+		return "", false
+	}
 	return f.proxy, true
 }
 
@@ -211,6 +234,7 @@ func (f *fakeDevice) ClearGlobalProxy() {
 func (f *fakeDevice) HasPackage(pkg string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.record("HasPackage")
 	return f.hasPackage
 }
 
