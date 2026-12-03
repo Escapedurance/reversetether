@@ -325,24 +325,49 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// halfCloseGrace 是「一侧已结束、另一侧还没结束」时允许的宽限时间。
+//
+// 目标端收到 FIN 后不一定跟着断开（HTTP keep-alive 最典型），另一方向的
+// io.Copy 会一直阻塞，流既不结束也不释放。到期强拆，避免连接堆积。
+const halfCloseGrace = 30 * time.Second
+
 // pipe 在两个连接之间做全双工转发并统计流量。
 func (s *Server) pipe(client, remote net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
+	done := make(chan struct{})
+	finished := make(chan struct{}, 2)
 
 	go func() {
 		defer wg.Done()
 		n, _ := io.Copy(remote, client)
 		s.bytesUp.Add(n)
 		closeWrite(remote)
+		finished <- struct{}{}
 	}()
 	go func() {
 		defer wg.Done()
 		n, _ := io.Copy(client, remote)
 		s.bytesDown.Add(n)
 		closeWrite(client)
+		finished <- struct{}{}
 	}()
+
+	go func() {
+		select {
+		case <-finished:
+			select {
+			case <-time.After(halfCloseGrace):
+				_ = client.Close()
+				_ = remote.Close()
+			case <-done:
+			}
+		case <-done:
+		}
+	}()
+
 	wg.Wait()
+	close(done)
 }
 
 func closeWrite(c net.Conn) {

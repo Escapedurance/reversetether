@@ -30,6 +30,12 @@ func newDNSCache() *dnsCache {
 }
 
 // get 返回缓存命中且未过期的应答；返回值只读，调用方不得修改。
+//
+// 缓存按「域名 + 类型」存，命中时拿到的是首次查询的那份报文，它的事务 ID
+// 属于那一次查询。解析器（Android netd、glibc、musl）只接受 ID 与本次查询
+// 一致的应答，不一致就直接丢弃并当作超时——表现就是同一个域名「第一次能
+// 解析、之后全失败」，应用侧看起来就是连不上、下载停住。所以命中时必须把
+// ID 换成当前查询的 ID。
 func (c *dnsCache) get(query []byte) []byte {
 	name, qtype, ok := qname(query)
 	if !ok {
@@ -41,7 +47,22 @@ func (c *dnsCache) get(query []byte) []byte {
 	if !hit || time.Now().After(e.expires) {
 		return nil
 	}
-	return e.resp
+	return matchID(query, e.resp)
+}
+
+// matchID 把应答的事务 ID 改成与查询一致；一致时直接返回原切片。
+// 不一致时复制一份再改，避免污染缓存里的原始报文。
+func matchID(query, resp []byte) []byte {
+	if len(query) < 2 || len(resp) < 2 {
+		return resp
+	}
+	if resp[0] == query[0] && resp[1] == query[1] {
+		return resp
+	}
+	out := make([]byte, len(resp))
+	copy(out, resp)
+	out[0], out[1] = query[0], query[1]
+	return out
 }
 
 // reset 清空缓存。
@@ -55,8 +76,12 @@ func (c *dnsCache) reset() {
 	c.mu.Unlock()
 }
 
-// put 写入一条应答。成功应答缓存 60 秒，失败应答只缓存 5 秒，
-// 避免把一次临时故障固化成一分钟的不可用。
+// put 写入一条应答。成功应答缓存 5 分钟，失败应答只缓存 5 秒，
+// 避免把一次临时故障固化成一小时的不可用。
+//
+// 成功应答的 TTL 从 60 秒提到 300 秒：隧道里的解析要走 DoT + 境外代理，
+// 单次 1～4 秒。手机下载漫画/图片时会连续建连，缓存一过期就得重等一次
+// 解析，应用侧的超时往往等不及，看起来就是「下一会儿就停」。
 func (c *dnsCache) put(query, resp []byte) {
 	name, qtype, ok := qname(query)
 	if !ok || len(resp) < 12 {
@@ -64,7 +89,7 @@ func (c *dnsCache) put(query, resp []byte) {
 	}
 	// 响应头里的 rcode 非 0 表示失败（SERVFAIL/NXDOMAIN 等）。
 	failed := resp[3]&0x0f != 0 || binary.BigEndian.Uint16(resp[6:8]) == 0
-	ttl := 60 * time.Second
+	ttl := 300 * time.Second
 	if failed {
 		ttl = 5 * time.Second
 	}

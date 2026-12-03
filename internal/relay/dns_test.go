@@ -162,3 +162,29 @@ func TestDNSCacheReturnsSameBytes(t *testing.T) {
 		}
 	}
 }
+
+// TestDNSCacheRewritesTransactionID 是「解析第一次成功、之后全失败」的回归用例。
+//
+// 缓存按域名+类型存，命中时拿到的是首次查询的报文。解析器只认事务 ID 与
+// 本次查询一致的应答，ID 不对就直接丢弃并当作超时，于是同一个域名在缓存
+// 有效期内再也解析不出来。命中时必须把 ID 换成当前查询的 ID。
+func TestDNSCacheRewritesTransactionID(t *testing.T) {
+	c := newDNSCache()
+	first := buildTestQuery(0x1234, "github.com")
+	c.put(first, buildTestReply(first, []byte{20, 205, 243, 166}, 0))
+
+	second := buildTestQuery(0xabcd, "github.com")
+	got := c.get(second)
+	if got == nil {
+		t.Fatal("同域名不同事务 ID 应命中缓存")
+	}
+	if id := binary.BigEndian.Uint16(got[0:2]); id != 0xabcd {
+		t.Fatalf("命中时未改写事务 ID: got %#x want %#x", id, 0xabcd)
+	}
+
+	// 改写必须发生在副本上，不能污染缓存里的原始报文。
+	again := c.get(first)
+	if id := binary.BigEndian.Uint16(again[0:2]); id != 0x1234 {
+		t.Fatalf("缓存原始报文被污染: got %#x want %#x", id, 0x1234)
+	}
+}

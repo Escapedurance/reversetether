@@ -92,6 +92,10 @@ type Server struct {
 	// dnsCache 缓存应答，避免同一域名被反复解析。
 	dnsCache *dnsCache
 
+	// halfClose 是半关闭的宽限时间，零值用 defaultHalfCloseGrace。
+	// 只有测试会改它，避免为验证回收逻辑真等 30 秒。
+	halfClose time.Duration
+
 	ln net.Listener
 
 	activeStreams atomic.Int64
@@ -355,6 +359,17 @@ type bufferedConn struct {
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
+// CloseWrite 透传给底层连接。
+//
+// 不实现这个方法的话，closeWrite 会退回整体 Close，把还在送数据的
+// 反方向也一起掐掉；实现了才能既发 FIN 又保持半关闭。
+func (c *bufferedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return c.Conn.Close()
+}
+
 func (s *Server) logf(format string, args ...any) {
 	if s.hub != nil {
 		s.hub.Info(format, args...)
@@ -541,19 +556,7 @@ func (s *Server) proxyTCP(client net.Conn, hdr *protocol.Header) {
 		return
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(countingWriter{remote, &s.bytesUp}, client)
-		closeWrite(remote)
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(countingWriter{client, &s.bytesDown}, remote)
-		closeWrite(client)
-	}()
-	wg.Wait()
+	s.pipeStreams(client, remote)
 }
 
 // proxyTCPUpstream 在接入本机 HTTP 代理时转发一条 TCP 流。
@@ -620,24 +623,16 @@ func (s *Server) proxyTCPUpstream(client net.Conn, hdr *protocol.Header) {
 		}
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(countingWriter{remote, &s.bytesUp}, client)
-		closeWrite(remote)
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(countingWriter{client, &s.bytesDown}, remote)
-		closeWrite(client)
-	}()
-	wg.Wait()
+	s.pipeStreams(client, remote)
 }
 
 const (
 	sniffLimit = 4096
-	sniffWait  = 300 * time.Millisecond
+	// sniffWait 是等客户端首包的上限。手机上一条新流要走完 tun → 协议栈 →
+	// adb reverse 才到中继，冷启动时 300ms 经常不够；超时就会拿不到域名，
+	// 退化成「按 IP 直连」，境外 CDN 这样连必卡。1 秒足够，代价只落在
+	// 「服务器先说话」的裸 TCP 上（最多多等 1 秒，随即直连）。
+	sniffWait = 1 * time.Second
 )
 
 // sniffPrefix 读取首包用于识别域名，最多等 sniffWait 或 4 KiB。
@@ -921,14 +916,20 @@ func (s *Server) proxyDNSTCP(client net.Conn) {
 	}
 }
 
-// resolveDNS 解析一条查询，按「缓存 → 明文 → 加密」的顺序取结果。
+// DNS 两路查询的等待上限。
+const (
+	// plainAnswerWait 是明文侧的最长等待。正常几十毫秒，留 3 秒兜住整网失联。
+	plainAnswerWait = 3 * time.Second
+	// dotAnswerWait 是加密侧的最长等待。DoT 要经境外代理，单次 1～4 秒。
+	dotAnswerWait = 10 * time.Second
+)
+
+// resolveDNS 解析一条查询，按「缓存 → 明文 ‖ 加密」的顺序取结果。
 //
-// 明文优先是刻意的：国服域名用上游 DNS 解析只要十毫秒级，而 DoT 经代理
-// 单次握手就要 1 秒以上。以前所有查询都强制走 DoT，游戏登录要解析十几个
-// 域名，排队十几秒，看起来就是"一直转圈"。
-//
-// 明文的短板是被污染，所以只在上游 DNS 不可用、或者应答明显可疑
-// （SERVFAIL / 空答案 / 指向保留地址）时才启用 DoT 重查。
+// 明文与 DoT 同时发起，谁先给出可信结果就用谁：明文只认「非可疑」应答
+// （被污染成 127.0.0.1 / 私有网段的一律不算），DoT 的结果总是可信。
+// 以前是「明文失败再串行查 DoT」，明文服务器慢的时候两份延迟相加，
+// 手机侧 DNS 超时就会把下载直接打断。
 //
 // AAAA 直接回 NODATA：手机的 tun 没有 IPv6 出路，返回 AAAA 只会让应用
 // 先连 IPv6、超时后再回退，表现为"某些 App 转圈很久"。
@@ -940,39 +941,66 @@ func (s *Server) resolveDNS(query []byte) []byte {
 		return resp
 	}
 
-	var resp []byte
-	var plainErr error
-	if r, err := s.plainQuery(query); err == nil {
-		if dnsSuspicious(query, r) {
-			plainErr = fmt.Errorf("可疑应答 %s", dnsBrief(r))
-		} else {
-			resp = r
-		}
-	} else {
-		plainErr = err
+	type dnsResult struct {
+		resp []byte
+		err  error
 	}
+	plainCh := make(chan dnsResult, 1)
+	dotCh := make(chan dnsResult, 1)
+
+	go func() {
+		r, err := s.plainQuery(query)
+		plainCh <- dnsResult{r, err}
+	}()
+	dotOn := s.dotEnabled()
+	if dotOn {
+		go func() {
+			r, err := s.dotQuery(query)
+			dotCh <- dnsResult{r, err}
+		}()
+	}
+
+	var plainErr error
+	select {
+	case r := <-plainCh:
+		if r.err == nil && len(r.resp) >= 12 && !dnsSuspicious(query, r.resp) {
+			s.dnsCache.put(query, r.resp)
+			return matchID(query, r.resp)
+		}
+		if r.err != nil {
+			plainErr = r.err
+		} else {
+			plainErr = fmt.Errorf("可疑应答 %s", dnsBrief(r.resp))
+		}
+	case <-time.After(plainAnswerWait):
+		plainErr = fmt.Errorf("明文 DNS 超时")
+	}
+
 	if s.verbose && plainErr != nil {
 		if name, qt, ok := qname(query); ok {
 			s.logf("DNS 查 %s type=%d 明文不可用(%v)，改用加密 DNS", name, qt, plainErr)
 		}
 	}
 
-	if resp == nil && s.dotEnabled() {
-		// 明文不可用或被污染，改用加密 DNS 拿干净结果。
-		if r, err := s.dotQuery(query); err == nil && len(r) >= 12 {
-			resp = r
-		} else if s.verbose && err != nil {
-			s.logf("DoT 查询失败: %v", err)
+	if dotOn {
+		select {
+		case r := <-dotCh:
+			if r.err == nil && len(r.resp) >= 12 {
+				s.dnsCache.put(query, r.resp)
+				return matchID(query, r.resp)
+			}
+			if r.err != nil && s.verbose {
+				s.logf("DoT 查询失败: %v", r.err)
+			}
+		case <-time.After(dotAnswerWait):
+			if s.verbose {
+				s.logf("DoT 查询超过 %s，放弃本次解析", dotAnswerWait)
+			}
 		}
 	}
 
-	if resp == nil {
-		s.failures.Add(1)
-		return dnsError(query, 2) // SERVFAIL
-	}
-
-	s.dnsCache.put(query, resp)
-	return resp
+	s.failures.Add(1)
+	return dnsError(query, 2) // SERVFAIL
 }
 
 // dotQuery 从连接池取一条 DoT 连接完成查询；连接失效时换新连接重试一次。
@@ -1050,7 +1078,9 @@ func dotExchange(conn net.Conn, query []byte) ([]byte, error) {
 		return nil, fmt.Errorf("DNS 查询长度非法: %d", len(query))
 	}
 
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	// 经境外代理，一次查询 1～4 秒是常态，抖一下就到 5 秒。
+	// 超时设太紧会把「慢」判成「解析失败」，手机上直接表现为 UnknownHost。
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	defer conn.SetDeadline(time.Time{})
 
 	msg := make([]byte, 2+len(query))
@@ -1151,10 +1181,71 @@ func targetAddr(hdr *protocol.Header) string {
 	return net.JoinHostPort(hdr.IP().String(), strconv.Itoa(int(hdr.Port)))
 }
 
+// defaultHalfCloseGrace 是「一侧已结束、另一侧还没结束」时允许的宽限时间。
+//
+// 半关闭是正确语义（HTTP 请求发完仍要收响应），但目标端不一定跟着断开：
+// HTTP keep-alive、数据库连接池、IM 长连接收到 FIN 后仍会保持连接。
+// 没有这个宽限，另一条 io.Copy 会永久阻塞在 read 上，流既不结束也不释放。
+const defaultHalfCloseGrace = 30 * time.Second
+
+// grace 返回实际使用的宽限时间。
+func (s *Server) grace() time.Duration {
+	if s.halfClose > 0 {
+		return s.halfClose
+	}
+	return defaultHalfCloseGrace
+}
+
+// pipeStreams 在隧道连接与真实连接之间做全双工转发。
+//
+// 单侧 EOF 只关对侧写方向，让残留数据继续送达；但一侧结束后启动宽限看门人，
+// 到期直接强拆两端。以前只有 wg.Wait()，目标端不断开时这些流会永久占用
+// 一个 fd、一条到上游代理的连接和一个 goroutine——手机上反复下载时越积越多，
+// 把上游代理的并发额度吃满后，新流排队，表现就是「下一会儿就卡死」。
+func (s *Server) pipeStreams(client, remote net.Conn) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	done := make(chan struct{})
+	finished := make(chan struct{}, 2)
+
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(countingWriter{remote, &s.bytesUp}, client)
+		closeWrite(remote)
+		finished <- struct{}{}
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(countingWriter{client, &s.bytesDown}, remote)
+		closeWrite(client)
+		finished <- struct{}{}
+	}()
+
+	go func() {
+		select {
+		case <-finished:
+			select {
+			case <-time.After(s.grace()):
+				_ = client.Close()
+				_ = remote.Close()
+			case <-done:
+			}
+		case <-done:
+		}
+	}()
+
+	wg.Wait()
+	close(done)
+}
+
 func closeWrite(c net.Conn) {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
+		return
 	}
+	// 不支持半关闭的类型必须整体关闭：以前这里什么都不做，
+	// 被 bufio 包装过的连接（bufferedConn）永远收不到 FIN，流直接泄漏。
+	_ = c.Close()
 }
 
 // countingWriter 在转发的每一块数据上累加统计。
