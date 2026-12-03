@@ -15,8 +15,10 @@
 package devcore
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -74,7 +76,7 @@ type Stats struct {
 
 // Engine 持有一次隧道的全部运行时状态。
 type Engine struct {
-	tun    *os.File
+	tun    io.ReadWriteCloser
 	linkEP *channel.Endpoint
 	stack  *stack.Stack
 
@@ -83,8 +85,11 @@ type Engine struct {
 	dialer    net.Dialer
 	startedAt time.Time
 
+	// ctx 随 Close 一起取消，用来叫停 writeLoop 的阻塞读。
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	closeOnce sync.Once
-	closed    chan struct{}
 
 	stats stats
 	logs  ringLog
@@ -95,14 +100,6 @@ type Engine struct {
 // tunFd 由调用方创建：root 模式下是设备端自己 open /dev/net/tun 得到的，
 // APK 模式下是 VpnService 交过来的 ParcelFileDescriptor。
 func New(cfg Config) (*Engine, error) {
-	if cfg.RelayAddr == "" {
-		return nil, errors.New("devcore: 隧道对端地址不能为空")
-	}
-	mtu := cfg.MTU
-	if mtu <= 0 || mtu > 65535 {
-		mtu = defaultMTU
-	}
-
 	// tun 的所有权在调用方，这里复制一份句柄，两边互不干扰。
 	dupFd, err := dupFD(cfg.TunFD)
 	if err != nil {
@@ -114,18 +111,41 @@ func New(cfg Config) (*Engine, error) {
 		return nil, errors.New("devcore: 包装 tun fd 失败")
 	}
 
+	e, err := newEngine(f, cfg)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return e, nil
+}
+
+// newEngine 用一份现成的 tun 句柄组装引擎。
+//
+// 单独抽出来是为了让测试能塞一个内存 tun：真实 tun 只有 Android / root
+// 环境才有，桌面上不借这个口子，devcore 的任何行为都验不了（等于整个包
+// 0 覆盖）。tun 的所有权在调用方：本函数出错时不关闭它。
+func newEngine(tun io.ReadWriteCloser, cfg Config) (*Engine, error) {
+	if cfg.RelayAddr == "" {
+		return nil, errors.New("devcore: 隧道对端地址不能为空")
+	}
+	mtu := cfg.MTU
+	if mtu <= 0 || mtu > 65535 {
+		mtu = defaultMTU
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
-		tun:       f,
+		tun:       tun,
 		relay:     cfg.RelayAddr,
 		mtu:       mtu,
-		closed:    make(chan struct{}),
+		ctx:       ctx,
+		cancel:    cancel,
 		startedAt: time.Now(),
 	}
 	e.dialer.Timeout = 10 * time.Second
 	e.dialer.KeepAlive = 30 * time.Second
 
 	if err := e.buildStack(cfg.TunIPv4, cfg.TunIPv6); err != nil {
-		f.Close()
 		return nil, err
 	}
 
@@ -138,7 +158,8 @@ func New(cfg Config) (*Engine, error) {
 // Close 关闭网卡、协议栈与 tun 句柄。
 func (e *Engine) Close() {
 	e.closeOnce.Do(func() {
-		close(e.closed)
+		// 先取消上下文，让 writeLoop 从阻塞读里出来。
+		e.cancel()
 		e.linkEP.Attach(nil)
 		e.stack.Close()
 		e.stack.Wait()
@@ -204,7 +225,11 @@ func (e *Engine) readLoop() {
 // writeLoop 把协议栈产出的 IP 包写回 tun。
 func (e *Engine) writeLoop() {
 	for {
-		pkt := e.linkEP.Read()
+		// 必须用阻塞版：channel.Endpoint.Read() 是非阻塞的，队列为空时
+		// 返回 nil。之前写成 `pkt := Read(); if pkt == nil { return }`，
+		// 于是启动那一刻队列还没东西，goroutine 立刻退出 —— 下行流量
+		// 从此再也没有人写回 tun，手机表现为「连上了但一个页面都打不开」。
+		pkt := e.linkEP.ReadContext(e.ctx)
 		if pkt == nil {
 			return
 		}

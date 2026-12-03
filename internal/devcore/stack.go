@@ -26,8 +26,15 @@ func (e *Engine) buildStack(tunIPv4, tunIPv6 string) error {
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
-		// 发往虚拟网卡自身地址的包交给本地协议栈处理，DNS 依赖这一点。
-		HandleLocal: true,
+		// 必须是 false。打开时 netstack 会把「源地址是本机地址」的入站包当作
+		// martian 丢掉（ipv4.handleValidatedPacket 里那段 HandleLocal 判断），
+		// 而 tun 的地址 10.66.0.1 同时配在网卡上 —— 手机发出来的每一个包
+		// 源地址都等于我们自己的地址，结果全部在 IP 层被静默丢弃：
+		// 手机显示已连接、零流量、什么都打不开。
+		//
+		// 关掉它还顺带修好下行：HandleLocal 为 true 时，协议栈发往 10.66.0.1
+		// 的回包会被本机环回，而不是写回 tun，手机同样收不到。
+		HandleLocal: false,
 	})
 
 	ep := channel.New(linkQueue, uint32(e.mtu), "")
