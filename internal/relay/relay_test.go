@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Escapedurance/reversetether/internal/logs"
 	"github.com/Escapedurance/reversetether/internal/protocol"
 )
 
@@ -461,5 +462,40 @@ func TestDNSNoData(t *testing.T) {
 	}
 	if got := dnsError(q, 2); got == nil || got[3]&0x0f != 2 {
 		t.Fatal("SERVFAIL rcode 不正确")
+	}
+}
+
+// TestCloseReleasesPort 验证 Close 同步释放端口。
+//
+// 会话 Stop 只靠 cancel 时，Serve 里那个「ctx 取消 → ln.Close」的 goroutine
+// 还没被调度，端口就还占着：用户点「停止」再点「启动」会拿到
+// 「端口被占用」。Close 必须让端口在返回时就可复用。
+func TestCloseReleasesPort(t *testing.T) {
+	srv := NewServer("", "198.18.0.1", false, logs.New())
+	addr := startServer(t, srv)
+
+	// Serve 是在 goroutine 里登记 listener 的，等它登记完再关。
+	deadline := time.Now().Add(time.Second)
+	for srv.Addr() == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("Serve 没有登记监听地址")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if err := srv.Close(); err != nil {
+		t.Fatalf("关闭失败: %v", err)
+	}
+
+	// 关完立刻重听同一端口：中间不能有任何等待。
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("Close 返回后端口仍被占用: %v", err)
+	}
+	_ = ln.Close()
+
+	// 重复关闭要幂等：Stop 可能被连点。
+	if err := srv.Close(); err != nil {
+		t.Errorf("重复关闭应当无错误，得到 %v", err)
 	}
 }

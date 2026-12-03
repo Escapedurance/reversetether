@@ -96,7 +96,10 @@ type Server struct {
 	// 只有测试会改它，避免为验证回收逻辑真等 30 秒。
 	halfClose time.Duration
 
-	ln net.Listener
+	// lnMu 保护 ln。Addr / Close / isSelfTarget 都可能从 Serve 之外的
+	// goroutine 访问它（停止会话、界面查地址）。
+	lnMu sync.Mutex
+	ln   net.Listener
 
 	activeStreams atomic.Int64
 	totalStreams  atomic.Int64
@@ -399,7 +402,9 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 
 // Serve 在已有的 listener 上提供服务，便于测试时使用随机端口。
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.lnMu.Lock()
 	s.ln = ln
+	s.lnMu.Unlock()
 	go func() {
 		<-ctx.Done()
 		ln.Close()
@@ -431,10 +436,33 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 // Addr 返回实际监听地址。
 func (s *Server) Addr() string {
-	if s.ln == nil {
+	s.lnMu.Lock()
+	ln := s.ln
+	s.lnMu.Unlock()
+	if ln == nil {
 		return ""
 	}
-	return s.ln.Addr().String()
+	return ln.Addr().String()
+}
+
+// Close 立即关闭监听端口。
+//
+// Serve 里「ctx 取消 → ln.Close()」是异步的（在独立 goroutine 中），
+// 会话 Stop() 返回时端口可能还占着几毫秒。用户「停止后立刻再启动」
+// 就会撞上「端口被占用」，看起来像程序没退干净。
+//
+// 这里提供同步关闭：Stop 调它，返回时端口已经可以复用。
+func (s *Server) Close() error {
+	s.lnMu.Lock()
+	ln := s.ln
+	s.lnMu.Unlock()
+	if ln == nil {
+		return nil
+	}
+	if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		return err
+	}
+	return nil
 }
 
 // Stats 返回当前统计。
@@ -1176,10 +1204,13 @@ func dnsError(q []byte, rcode int) []byte { return dnsReply(q, rcode) }
 
 // isSelfTarget 判断目标是否就是中继自己，避免回环。
 func (s *Server) isSelfTarget(hdr *protocol.Header) bool {
-	if s.ln == nil {
+	s.lnMu.Lock()
+	ln := s.ln
+	s.lnMu.Unlock()
+	if ln == nil {
 		return false
 	}
-	tcpAddr, ok := s.ln.Addr().(*net.TCPAddr)
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
 	if !ok {
 		return false
 	}

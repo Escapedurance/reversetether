@@ -41,6 +41,15 @@ type fakeDevice struct {
 	selectErr     error
 	proxyReadFail bool
 
+	// 手机端 App 的投射行为。
+	//
+	// 默认「拉起即运行」，对应用户在授权弹窗上点了确定；launchNoStart 模拟
+	// 弹窗没被点（或点了拒绝），此时 APKRunning 一直为 false。
+	launchErr     error
+	launchNoStart bool
+	launchPort    int
+	launchDNS     string
+
 	// snapshot 覆盖 Snapshot 的返回值；snapshotSet 为 false 时用 devices[0] 的默认值。
 	snapshot    adb.DeviceSnapshot
 	snapshotSet bool
@@ -83,6 +92,21 @@ func (f *fakeDevice) callCount(name string) int {
 		}
 	}
 	return n
+}
+
+// callIndex 返回某个动作第一次出现的下标，没出现过返回 -1。
+//
+// 用来断言两条命令的先后：先用 force-stop 把旧实例杀掉，再去拉起新的，
+// 顺序反了会让刚启动的隧道被自己关掉。
+func (f *fakeDevice) callIndex(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, c := range f.calls {
+		if c == name {
+			return i
+		}
+	}
+	return -1
 }
 
 func (f *fakeDevice) Serial() string {
@@ -242,6 +266,15 @@ func (f *fakeDevice) LaunchTetherApp(pkg string, port int, dns string) (string, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("LaunchTetherApp")
+	f.launchPort = port
+	f.launchDNS = dns
+	if f.launchErr != nil {
+		return "Error: Activity class {com.rvt.tether/.Main} does not exist.", f.launchErr
+	}
+	if !f.launchNoStart {
+		// 授权通过后 VpnService 起进程，随后 APKRunning 才能看到它。
+		f.apkRunning = true
+	}
 	return "", nil
 }
 

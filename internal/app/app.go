@@ -73,6 +73,17 @@ var (
 	cleanupProxyReadRetry = 300 * time.Millisecond
 )
 
+// startAPK 的几处等待节奏。
+//
+// 同样只为可测：真实取值下「App 没起来」要轮询 15 × 400ms，
+// 加上关旧实例的 600ms，一条用例就 6 秒起步。
+var (
+	apkRelayReady = 300 * time.Millisecond // 等中继开始监听，再拉起 App
+	apkPollEvery  = 400 * time.Millisecond // 进程存活轮询间隔
+	apkPollTries  = 15                     // 轮询次数（首次授权要等用户点确定）
+	apkStopGap    = 600 * time.Millisecond // force-stop 后等旧实例退干净
+)
+
 // Manager 管理共享会话的生命周期。
 type Manager struct {
 	hub *logs.Hub
@@ -1333,6 +1344,37 @@ func (m *Manager) warnPhoneNetwork(client device) {
 	}
 }
 
+// attachRelayUpstream 给中继接上本机代理，并注册运行期补接的回调。
+//
+// 手机流量最终由中继代为访问外网：电脑靠本地代理翻墙时，中继必须接上它，
+// 否则境外站点会一路超时。代理比本程序晚启动是常态（rvt 比 Bettbox 早几秒
+// 起步就会漏掉 7890），所以除启动时探测一次外，还要把探测回调注入中继，
+// 让它在运行期自己补上；接上后顺带打开 DoT，否则 DNS 仍走明文，
+// 境外域名照样被污染成 127.0.0.1。
+//
+// RVT_NO_UPSTREAM=1 时整段跳过，强制直连。root 隧道和免 root 隧道共用这份
+// 逻辑：两条路径的数据面是同一个中继，行为必须一致。
+func (m *Manager) attachRelayUpstream(srv *relay.Server) {
+	if os.Getenv("RVT_NO_UPSTREAM") == "" {
+		if up := DetectUpstream(); up != "" {
+			srv.SetUpstream(up)
+			srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
+			m.hub.Info("中继将经本机代理 %s 访问外网，DNS 走 DoT (%s)", up, cleanDoTName)
+		} else {
+			m.hub.Warn("暂时没检测到本机代理（Clash / V2Ray 等）：先按直连处理，境外站点可能超时；" +
+				"中继每 30 秒复查一次，代理起来后会自动接上，不用重启共享")
+		}
+		srv.SetUpstreamProbe(DetectUpstream)
+		srv.SetUpstreamAttached(func(string) {
+			srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
+			m.hub.Info("DNS 已切换到 DoT (%s)：境外域名不再经过本地明文 DNS", cleanDoTName)
+		})
+	}
+	// 代理中途被关掉时，连续失败达到阈值会先复核一次再决定是否退回直连，
+	// 复核用的就是启动时那套 CONNECT 判定。
+	srv.SetUpstreamChecker(verifyHTTPProxy)
+}
+
 // startAPK 用手机端 App 建立全隧道（无需 root）。
 //
 // 数据路径：应用 → tun(VpnService) → App 内 gVisor 协议栈 →
@@ -1353,7 +1395,7 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 	if client.APKRunning(apkPackage) {
 		client.ForceStopPackage(apkPackage)
 		m.hub.Info("已关闭残留的手机端 App，准备重新建立隧道")
-		time.Sleep(600 * time.Millisecond)
+		time.Sleep(apkStopGap)
 	}
 
 	m.warnPhoneNetwork(client)
@@ -1374,27 +1416,7 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := relay.NewServer(dnsAddr, tunIPv4, true, m.hub)
-	// 手机流量最终由中继代为访问外网。电脑靠本地代理翻墙时，
-	// 中继必须接上它，否则境外站点会一路超时。
-	if up := DetectUpstream(); up != "" {
-		srv.SetUpstream(up)
-		srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
-		m.hub.Info("中继将经本机代理 %s 访问外网，DNS 走 DoT (%s)", up, cleanDoTName)
-	} else {
-		m.hub.Warn("暂时没检测到本机代理（Clash / V2Ray 等）：先按直连处理，境外站点可能超时；" +
-			"中继每 30 秒复查一次，代理起来后会自动接上，不用重启共享")
-	}
-	// 代理比本程序晚启动是常态（rvt 比 Bettbox 早几秒起步就会漏掉 7890），
-	// 注入探测回调让中继在运行期自己补上；接上后顺带把 DoT 打开，
-	// 否则 DNS 仍走明文，境外域名照样被污染成 127.0.0.1。
-	srv.SetUpstreamProbe(DetectUpstream)
-	srv.SetUpstreamAttached(func(string) {
-		srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
-		m.hub.Info("DNS 已切换到 DoT (%s)：境外域名不再经过本地明文 DNS", cleanDoTName)
-	})
-	// 代理中途被关掉时，连续失败达到阈值会先复核一次再决定是否退回直连，
-	// 复核用的就是启动时那套 CONNECT 判定。
-	srv.SetUpstreamChecker(verifyHTTPProxy)
+	m.attachRelayUpstream(srv)
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ListenAndServe(ctx, fmt.Sprintf("127.0.0.1:%d", cfg.Port))
@@ -1405,7 +1427,7 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 		cancel()
 		client.RemoveReverse(cfg.Port)
 		return nil, fmt.Errorf("中继启动失败: %w", err)
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(apkRelayReady):
 	}
 
 	m.hub.Info("正在启动手机端 App（首次会弹出 VPN 授权，请在手机上点「确定」）...")
@@ -1417,8 +1439,8 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 
 	// 首次授权会停在系统弹窗上，这里只做有限等待，不阻塞界面。
 	running := false
-	for i := 0; i < 15; i++ {
-		time.Sleep(400 * time.Millisecond)
+	for i := 0; i < apkPollTries; i++ {
+		time.Sleep(apkPollEvery)
 		if client.APKRunning(apkPackage) {
 			running = true
 			break
@@ -1491,25 +1513,7 @@ func (m *Manager) startTunnel(cfg api.Config) (session, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := relay.NewServer(dnsAddr, tunIPv4, true, m.hub)
-	if up := DetectUpstream(); up != "" {
-		srv.SetUpstream(up)
-		srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
-		m.hub.Info("中继将经本机代理 %s 访问外网，DNS 走 DoT (%s)", up, cleanDoTName)
-	} else {
-		m.hub.Warn("暂时没检测到本机代理（Clash / V2Ray 等）：先按直连处理，境外站点可能超时；" +
-			"中继每 30 秒复查一次，代理起来后会自动接上，不用重启共享")
-	}
-	// 代理比本程序晚启动是常态（rvt 比 Bettbox 早几秒起步就会漏掉 7890），
-	// 注入探测回调让中继在运行期自己补上；接上后顺带把 DoT 打开，
-	// 否则 DNS 仍走明文，境外域名照样被污染成 127.0.0.1。
-	srv.SetUpstreamProbe(DetectUpstream)
-	srv.SetUpstreamAttached(func(string) {
-		srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
-		m.hub.Info("DNS 已切换到 DoT (%s)：境外域名不再经过本地明文 DNS", cleanDoTName)
-	})
-	// 代理中途被关掉时，连续失败达到阈值会先复核一次再决定是否退回直连，
-	// 复核用的就是启动时那套 CONNECT 判定。
-	srv.SetUpstreamChecker(verifyHTTPProxy)
+	m.attachRelayUpstream(srv)
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ListenAndServe(ctx, fmt.Sprintf("127.0.0.1:%d", cfg.Port))
@@ -1605,6 +1609,11 @@ func (s *tunnelSession) Stop() error {
 		}
 		s.client.RemoveReverse(s.port)
 		s.cancel()
+		// 同步关监听端口。只 cancel 的话端口要等 Serve 里那个 goroutine
+		// 被调度到才释放，「停止后立刻再启动」会撞上「端口被占用」。
+		if err := s.relay.Close(); err != nil {
+			s.hub.Warn("关闭中继端口失败（%v）：端口可能仍被占用", err)
+		}
 	})
 	return nil
 }
