@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
+
+	"github.com/Escapedurance/reversetether/internal/loopback"
 )
 
 func TestParseCIDR(t *testing.T) {
@@ -156,6 +158,12 @@ func tcpPair(t *testing.T) (net.Conn, net.Conn) {
 // 直接把两侧都 Close 掉的话，中继一读到 EOF 就掐断整个连接，
 // 用户看到的是「大文件下载到最后一段卡住」。
 func TestPipeBothWaysHalfClose(t *testing.T) {
+	// 本机回环的半关闭被过滤驱动破坏时（实测火绒网络防护），
+	// shutdown(SHUT_WR) 之后反向数据全部丢失，用例必然失败。
+	// 这是环境问题，不是 pipeBothWays 的缺陷。
+	if !loopback.TCPHalfCloseSupported() {
+		t.Skip("本机 127.0.0.1 上的 TCP 半关闭不可用（疑似安全软件拦截 loopback），跳过")
+	}
 	// devX 是设备侧，relayX 是隧道侧；中间两条由 pipeBothWays 对接。
 	dev, devTunnel := tcpPair(t)
 	relay, relayDev := tcpPair(t)

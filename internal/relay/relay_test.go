@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Escapedurance/reversetether/internal/logs"
+	"github.com/Escapedurance/reversetether/internal/loopback"
 	"github.com/Escapedurance/reversetether/internal/protocol"
 )
 
@@ -77,6 +78,12 @@ func tcpEchoServer(t *testing.T) *net.TCPAddr {
 // udpEchoServer 起一个数据报回显服务器。
 func udpEchoServer(t *testing.T) *net.UDPAddr {
 	t.Helper()
+	// 本机回环 UDP 被安全软件拦截时（实测火绒会改写 loopback 行为，
+	// datagram 一去不回），这个回显服务器永远等不到包。
+	// 那是环境问题，不是被测代码的问题——跳过并写明原因。
+	if !loopback.UDPLoopbackSupported() {
+		t.Skip("本机 127.0.0.1 上的 UDP 回环不通（疑似安全软件拦截 loopback），跳过 UDP 用例")
+	}
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("启动 UDP 回显失败: %v", err)
@@ -335,6 +342,12 @@ func TestUpstreamUsesTLSSNI(t *testing.T) {
 }
 
 func TestUpstreamUsesHTTPHost(t *testing.T) {
+	// 广告过滤器（实测 AdGuard 的 WFP 驱动）会劫持回环上的明文 HTTP：
+	// 对端只收到 1 个字节，发送方拿回一个 502 拦截页。
+	// 这种机器上「原样回显」根本不可能成立，跳过而不是误报失败。
+	if !loopback.HTTPLoopbackIntact() {
+		t.Skip("本机 127.0.0.1 上的明文 HTTP 会被过滤驱动改写，跳过")
+	}
 	up, lines := fakeUpstream(t)
 	srv := NewServer("223.5.5.5", "", false, nil)
 	srv.SetUpstream(up)

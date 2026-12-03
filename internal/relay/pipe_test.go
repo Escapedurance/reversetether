@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Escapedurance/reversetether/internal/loopback"
 	"github.com/Escapedurance/reversetether/internal/protocol"
 )
 
@@ -81,6 +82,11 @@ func TestPipeStreamsReclaimsHalfClosed(t *testing.T) {
 //
 // 修泄漏不能靠「一侧结束就立刻关闭两端」——那会把还在路上的响应截断。
 func TestPipeStreamsDeliversAfterHalfClose(t *testing.T) {
+	// 本机回环的半关闭被过滤驱动破坏时（实测火绒），反向数据全部丢失，
+	// 这条用例会稳定失败——但那是环境问题，不是中继的缺陷。
+	if !loopback.TCPHalfCloseSupported() {
+		t.Skip("本机 127.0.0.1 上的 TCP 半关闭不可用（疑似安全软件拦截 loopback），跳过")
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("监听失败: %v", err)
