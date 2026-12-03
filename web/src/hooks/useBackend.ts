@@ -20,6 +20,10 @@ export interface BackendStore {
   logs: LogEntry[];
   /** 后端 state.lastError */
   lastError: string;
+  /** 后端 state.adbError：设备枚举失败的原因（adb 服务端无响应等） */
+  adbError: string;
+  /** 后端 state.adbRestarting：正在自动重启 adb 服务端 */
+  adbRestarting: boolean;
   /** 本地 API 调用产生的错误 */
   apiError: string;
   busy: boolean;
@@ -174,6 +178,8 @@ export function useBackend(): BackendStore {
     devices,
     logs,
     lastError: state?.lastError ?? '',
+    adbError: state?.adbError ?? '',
+    adbRestarting: state?.adbRestarting ?? false,
     apiError,
     busy,
     stream,

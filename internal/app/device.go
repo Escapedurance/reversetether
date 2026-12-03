@@ -21,7 +21,12 @@ type device interface {
 	// 设备身份与枚举。
 	Serial() string
 	Select() error
-	Devices() []adb.Device
+	// Devices 返回设备列表与枚举本身的错误。
+	//
+	// 错误非空表示「没问到」（adb 服务端卡死、命令超时），
+	// 与「问到了但确实没有设备」是两回事：前者要重启 adb 服务端，
+	// 后者只需要等用户插线。
+	Devices() ([]adb.Device, error)
 	Snapshot() adb.DeviceSnapshot
 
 	// 连接与等待。

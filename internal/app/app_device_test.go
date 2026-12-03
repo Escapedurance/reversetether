@@ -40,6 +40,9 @@ type fakeDevice struct {
 	clearFail     bool
 	selectErr     error
 	proxyReadFail bool
+	// listErr 模拟「枚举设备这一步本身就失败」——adb 服务端卡死时
+	// 命令会超时而不是返回空列表。它跟「确实没有设备」必须分开处理。
+	listErr error
 
 	// 手机端 App 的投射行为。
 	//
@@ -122,7 +125,7 @@ func (f *fakeDevice) Select() error {
 	return f.selectErr
 }
 
-func (f *fakeDevice) Devices() []adb.Device {
+func (f *fakeDevice) Devices() ([]adb.Device, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	// 必须返回副本：真实的 Client.Devices() 每次都重新解析 adb 输出，
@@ -130,11 +133,11 @@ func (f *fakeDevice) Devices() []adb.Device {
 	// RefreshDevices 的「补详情」会顺手改掉源数据，把「重复读详情」的
 	// 缺陷掩盖过去。
 	if f.devices == nil {
-		return nil
+		return nil, f.listErr
 	}
 	out := make([]adb.Device, len(f.devices))
 	copy(out, f.devices)
-	return out
+	return out, f.listErr
 }
 
 func (f *fakeDevice) Snapshot() adb.DeviceSnapshot {

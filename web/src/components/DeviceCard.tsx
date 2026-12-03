@@ -6,6 +6,10 @@ interface Props {
   selectedSerial: string;
   onSelectSerial: (serial: string) => void;
   onRefresh: () => void;
+  /** 后端最近一次设备枚举失败的原因；空表示枚举正常 */
+  adbError?: string;
+  /** 正在自动重启 adb 服务端 */
+  adbRestarting?: boolean;
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -21,8 +25,27 @@ const STATE_LABEL: Record<string, string> = {
   unknown: '未知',
 };
 
-/** 针对设备当前 adb 状态给出可操作的提示。 */
-function deviceHint(device: DeviceInfo | null): { tone: string; text: string } | null {
+/**
+ * 针对设备当前 adb 状态给出可操作的提示。
+ *
+ * adbError 优先于设备状态判断：枚举失败时设备列表可能是空的，
+ * 但那是「没问到」而不是「没有」。这时候提示用户去插拔数据线是白费力气——
+ * 问题在电脑上（adb 服务端卡死、adb 找不到）。
+ */
+function deviceHint(
+  device: DeviceInfo | null,
+  adbError: string,
+  adbRestarting: boolean,
+): { tone: string; text: string } | null {
+  if (adbError) {
+    const tail = adbRestarting
+      ? '程序正在自动重启 adb 服务端，请稍候；若持续不恢复，请关闭占用 adb 的其他工具（Android Studio、模拟器、其它共享软件）后重试。'
+      : '程序会在连续多轮失败后自动重启 adb 服务端；请先关闭占用 adb 的其他工具（Android Studio、模拟器、其它共享软件）后点「刷新」重试。';
+    return {
+      tone: 'error',
+      text: `无法读取设备列表：${adbError}。${tail}`,
+    };
+  }
   if (!device) {
     return {
       tone: 'warn',
@@ -57,8 +80,16 @@ function deviceHint(device: DeviceInfo | null): { tone: string; text: string } |
   return null;
 }
 
-export function DeviceCard({ device, devices, selectedSerial, onSelectSerial, onRefresh }: Props) {
-  const hint = deviceHint(device);
+export function DeviceCard({
+  device,
+  devices,
+  selectedSerial,
+  onSelectSerial,
+  onRefresh,
+  adbError = '',
+  adbRestarting = false,
+}: Props) {
+  const hint = deviceHint(device, adbError, adbRestarting);
   const stateText = device ? STATE_LABEL[device.state.toLowerCase()] ?? device.state : '无设备';
 
   return (

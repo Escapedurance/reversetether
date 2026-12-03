@@ -241,7 +241,9 @@ func main() {
 		defer ticker.Stop()
 		for range ticker.C {
 			before := len(mgr.Devices())
-			list := mgr.RefreshDevices()
+			// PollDevices 会在「连续多轮一台设备都没有」时重启 adb 服务端，
+			// 覆盖「服务端卡住、永远列不出设备」这种假离线。
+			list := mgr.PollDevices()
 
 			// 设备是插上之后才被发现的（程序启动时没连）。
 			// 这时候要补一次残留代理清理，否则上次异常退出留下的

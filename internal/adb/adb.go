@@ -21,6 +21,13 @@ import (
 // （插上 USB、手机上点允许授权都会让它消失）。
 var ErrNoDevice = errors.New("没有可用的 Android 设备")
 
+// ErrServerStuck 表示 adb 服务端本身不响应。
+//
+// 和 ErrNoDevice 是两回事：前者是电脑上的 adb 进程卡死，重启它就能恢复；
+// 后者是手机没插或没授权，用户需要动手。混淆两者会让程序在服务端卡死时
+// 直接放弃，而不是去把它重启。
+var ErrServerStuck = errors.New("adb 服务端无响应")
+
 // Device 描述一台 adb 设备。
 type Device struct {
 	Serial  string `json:"serial"`
@@ -159,6 +166,19 @@ func (c *Client) Run(args ...string) (string, error) {
 // 没有超时的话，界面刷新会被这些命令拖死。
 const adbTimeout = 15 * time.Second
 
+// devicesTimeout 是枚举设备的超时时间。
+//
+// 比通用超时短：服务端健康时 `adb devices` 是毫秒级的，只有服务端卡死
+// 才需要等到超时。界面每 8 秒刷一次设备，15 秒的等待会让「未检测到设备」
+// 这个提示迟到十几秒才出现。
+const devicesTimeout = 8 * time.Second
+
+// serverKillTimeout 是关闭 adb 服务端的超时时间。
+//
+// 服务端卡死时 `adb kill-server` 也会超时（它得先跟服务端通信），
+// 所以这里给个短超时，超时就直接走强杀路径。
+const serverKillTimeout = 4 * time.Second
+
 // runWithTimeout 执行一条命令并在超时后强制结束。
 //
 // 所有 adb 调用都走这里，因此窗口隐藏只需要在这一处设置。
@@ -209,19 +229,36 @@ func (c *Client) Version() string {
 
 // Devices 列出全部 adb 设备及其状态。
 //
+// 第二个返回值区分两种完全不同的情况：
+//   - list 为空、err 为 nil：adb 正常应答了，确实没有设备；
+//   - err 不为 nil：连 adb 都没能问出结果（服务端卡死、命令超时、
+//     adb 不存在）。这种情况必须跟「没插手机」分开处理 —— 前者要重启
+//     adb 服务端，后者只需要等用户插线。
+//
 // 只做轻量枚举，不带设备属性查询——属性要逐台执行 shell 命令，
 // 放在周期刷新里会拖慢界面。详细属性由 Info 提供。
-func (c *Client) Devices() []Device {
-	out, _ := runWithTimeout(c.path, []string{"devices", "-l"}, adbTimeout)
+func (c *Client) Devices() ([]Device, error) {
+	out, err := runWithTimeout(c.path, []string{"devices", "-l"}, devicesTimeout)
 	// 判据是「有没有拿到输出」，而不是退出码。
 	// adb 在 USB 抖动、daemon 刚拉起时经常输出完整列表却返回非零码，
 	// 以前只要 err != nil 就整体丢弃，界面直接变成「未检测到设备」，
 	// 而同一时刻手动执行 adb devices 明明能看到手机。
 	if strings.TrimSpace(out) == "" {
-		return nil
+		if err != nil {
+			return nil, fmt.Errorf("询问 adb 设备失败: %w", err)
+		}
+		return nil, nil
 	}
+	return parseDevices(out), nil
+}
+
+// parseDevices 解析 `adb devices -l` 的输出。
+//
+// 单独抽出来是为了能直接喂样本测试：这条路径决定了界面显示什么，
+// 而它平时只在真机连着时才会走到。
+func parseDevices(out string) []Device {
 	var list []Device
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "List of devices") {
 			continue
@@ -261,8 +298,9 @@ func (c *Client) Devices() []Device {
 
 // ReadyDevices 返回状态正常的设备列表。
 func (c *Client) ReadyDevices() []Device {
+	list, _ := c.Devices()
 	var out []Device
-	for _, d := range c.Devices() {
+	for _, d := range list {
 		if d.Ready() {
 			out = append(out, d)
 		}
@@ -274,7 +312,9 @@ func (c *Client) ReadyDevices() []Device {
 func (c *Client) Select() error {
 	out, err := c.Run("devices")
 	if err != nil {
-		return fmt.Errorf("执行 adb devices 失败: %v", err)
+		// 命令失败/超时意味着 adb 服务端没给出可信答案。
+		// 这跟「没有设备」完全不同：前者要重启服务端，后者等用户插线。
+		return fmt.Errorf("%w：%v", ErrServerStuck, err)
 	}
 
 	var ready, unauthorized, offline []string
@@ -349,7 +389,18 @@ func EnsureServer() error {
 	if err != nil {
 		return err
 	}
-	out, err := runWithTimeout(p, []string{"start-server"}, adbTimeout)
+	// start-server 要先跟已有服务端握手。旧服务端卡死时它同样会被拖住，
+	// 所以这里给短超时，超时就走「强杀 + 重起」这条路。
+	out, err := runWithTimeout(p, []string{"start-server"}, serverKillTimeout)
+	if err == nil {
+		return nil
+	}
+	if killErr := killServerProcess(); killErr != nil {
+		return fmt.Errorf("启动 adb 服务端失败: %s（清理卡死的旧服务端也失败: %v）",
+			strings.TrimSpace(out), killErr)
+	}
+	waitServerPortFree()
+	out, err = runWithTimeout(p, []string{"start-server"}, adbTimeout)
 	if err != nil {
 		return fmt.Errorf("启动 adb 服务端失败: %s", strings.TrimSpace(out))
 	}
@@ -357,10 +408,39 @@ func EnsureServer() error {
 }
 
 func (c *Client) restartServer() error {
-	_, _ = runWithTimeout(c.path, []string{"kill-server"}, adbTimeout)
-	out, err := runWithTimeout(c.path, []string{"start-server"}, adbTimeout)
+	return restartServerAt(c.path)
+}
+
+// RestartServer 重启 adb 服务端（host 侧操作，不绑定具体设备）。
+//
+// 界面闲置时也需要它：服务端会卡在「进程在、adb devices 永远为空」的状态，
+// 设备管理器里 ADB Interface 明明还在。点「开始共享」时 WaitForDevice 会顺手
+// 重启，但用户不点就永远显示「未检测到设备」。
+func RestartServer() error {
+	p, err := FindAdb()
 	if err != nil {
-		return fmt.Errorf("重启 adb 服务端失败: %s", strings.TrimSpace(string(out)))
+		return err
+	}
+	return restartServerAt(p)
+}
+
+func restartServerAt(path string) error {
+	// 先请它自己退出。卡死时这条命令也会超时，属正常情况。
+	_, _ = runWithTimeout(path, []string{"kill-server"}, serverKillTimeout)
+
+	// 端口还被占着就说明它没死透（卡死的服务端正是如此：进程在、5037 在监听，
+	// 但对任何请求都不回应）。这时只能按端口把那个进程强杀 ——
+	// 连 `adb kill-server` 都得跟它通信，对卡死的进程没有意义。
+	if serverPortBusy() {
+		if err := killServerProcess(); err != nil {
+			return fmt.Errorf("adb 服务端卡死且无法结束: %w", err)
+		}
+		waitServerPortFree()
+	}
+
+	out, err := runWithTimeout(path, []string{"start-server"}, adbTimeout)
+	if err != nil {
+		return fmt.Errorf("重启 adb 服务端失败: %s", strings.TrimSpace(out))
 	}
 	return nil
 }
@@ -385,19 +465,36 @@ func (c *Client) pollDevice(d time.Duration) error {
 //
 // onStep 用于把过程播报给界面（例如"重启 adb 服务端后重试"）。
 func (c *Client) WaitForDevice(seconds int, onStep func(string)) error {
-	err := c.pollDevice(time.Second)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, ErrNoDevice) {
-		return err
-	}
-
 	step := func(msg string) {
 		if onStep != nil {
 			onStep(msg)
 		}
 	}
+
+	err := c.pollDevice(time.Second)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrServerStuck) {
+		// 服务端卡死：这不是「没插手机」，得先把服务端救活。
+		step("adb 服务端无响应，正在重启它...")
+		if rerr := c.restartServer(); rerr == nil {
+			if err = c.pollDevice(8 * time.Second); err == nil {
+				step("重启 adb 服务端后已检测到设备: " + c.serial)
+				return nil
+			}
+		}
+		if seconds <= 0 {
+			return err
+		}
+		step(fmt.Sprintf("%v", err))
+		step(fmt.Sprintf("等待设备接入（最多 %d 秒，可随时取消）...", seconds))
+		return c.waitForDeviceLoop(seconds, step)
+	}
+	if !errors.Is(err, ErrNoDevice) {
+		return err
+	}
+
 	step("未检测到设备，重启 adb 服务端后重试...")
 	if rerr := c.restartServer(); rerr == nil {
 		// 重启服务端后设备重新枚举需要时间，实测约 2 秒，
@@ -415,6 +512,11 @@ func (c *Client) WaitForDevice(seconds int, onStep func(string)) error {
 	step(fmt.Sprintf("%v", err))
 	step(fmt.Sprintf("等待设备接入（最多 %d 秒，可随时取消）...", seconds))
 
+	return c.waitForDeviceLoop(seconds, step)
+}
+
+// waitForDeviceLoop 在给定时间内反复探测设备。
+func (c *Client) waitForDeviceLoop(seconds int, step func(string)) error {
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(time.Second)

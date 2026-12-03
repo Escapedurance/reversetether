@@ -60,3 +60,59 @@ func TestHasTunInterface(t *testing.T) {
 		}
 	}
 }
+
+// TestParseDevices 覆盖设备枚举的解析。
+//
+// 这段解析决定了界面显示什么，而它平时只在真机插着时才会走到，
+// 样本测试能盯住「多了一行提示」「状态认错了」这类回归。
+func TestParseDevices(t *testing.T) {
+	out := `List of devices attached
+fcde0735               device product:dada model:24129PN74C device:dada transport_id:2
+emulator-5554          offline
+0123456789ABCDEF       unauthorized transport_id:5
+`
+	list := parseDevices(out)
+	if len(list) != 3 {
+		t.Fatalf("解析出 %d 台设备，期望 3 台：%+v", len(list), list)
+	}
+	if list[0].Serial != "fcde0735" || list[0].State != "device" {
+		t.Errorf("第一台解析错: %+v", list[0])
+	}
+	if list[0].Model != "24129PN74C" {
+		t.Errorf("机型解析错: %q", list[0].Model)
+	}
+	if list[1].State != "offline" {
+		t.Errorf("offline 状态解析错: %+v", list[1])
+	}
+	if list[2].State != "unauthorized" {
+		t.Errorf("unauthorized 状态解析错: %+v", list[2])
+	}
+}
+
+// TestParseDevicesIgnoresNoiseLines：提示行不能被当成设备。
+//
+// "* daemon not running..." 的第一个字段是 "*"，以前被当设备解析过，
+// 界面上会凭空多出一台序列号是 "*" 的设备。
+func TestParseDevicesIgnoresNoiseLines(t *testing.T) {
+	out := `* daemon not running; starting now at tcp:5037
+* daemon started successfully
+List of devices attached
+`
+	if list := parseDevices(out); len(list) != 0 {
+		t.Fatalf("提示行被当成了设备: %+v", list)
+	}
+}
+
+// TestParseDevicesNoSerial：拿不到序列号的 transport 要单独标出来。
+func TestParseDevicesNoSerial(t *testing.T) {
+	out := `List of devices attached
+(no serial number)  device usb:1-1
+`
+	list := parseDevices(out)
+	if len(list) != 1 {
+		t.Fatalf("解析出 %d 台，期望 1 台", len(list))
+	}
+	if list[0].State != StateNoSerial {
+		t.Errorf("状态 = %q，期望 %q", list[0].State, StateNoSerial)
+	}
+}

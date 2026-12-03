@@ -127,6 +127,23 @@ type Manager struct {
 	// 单独抽出来是为了让清理逻辑能在没有任何 adb 的测试里跑。
 	ensureADBServer func() error
 
+	// restartADB 强制重启 adb 服务端，用于从「服务端卡住、永远列不出设备」
+	// 的状态里自愈。抽成字段是为了让自愈逻辑能在测试里被驱动。
+	restartADB func() error
+
+	// adb 自愈的状态：连续多少轮一台设备都没看到、连续多少轮 adb 无响应、
+	// 上一次重启的时间。由 m.mu 保护。
+	emptyPolls     int
+	brokenPolls    int
+	lastADBRestart time.Time
+
+	// adbErr 记录最近一次设备枚举失败的原因，供界面区分
+	// 「adb 出问题了」和「用户没插手机」。空串表示最近一次枚举正常。
+	adbErr string
+
+	// adbRestarting 表示正在自动重启 adb 服务端（界面据此提示「正在自愈」）。
+	adbRestarting bool
+
 	// portListening 探测本机端口是否有人监听，用于识别「另一个实例还活着」。
 	portListening func(addr string) bool
 }
@@ -182,6 +199,7 @@ func New() *Manager {
 		hub:             logs.New(),
 		openDevice:      openRealDevice,
 		ensureADBServer: adb.EnsureServer,
+		restartADB:      adb.RestartServer,
 		portListening:   probeTCP,
 		apkInstalled:    map[string]bool{},
 		apkChecked:      map[string]bool{},
@@ -233,14 +251,33 @@ func (m *Manager) Serial() string {
 // 而每查一次都要起 adb 进程——USB 通道不稳定时高频查询会把它压垮。
 // 因此只在设备状态发生变化时才重新读取详细信息。
 func (m *Manager) RefreshDevices() []adb.Device {
+	list, _ := m.refreshDevices()
+	return list
+}
+
+// refreshDevices 重新枚举设备列表，并返回「枚举本身有没有出错」。
+//
+// 错误非空意味着 adb 没给出可信答案（服务端卡死、命令超时、adb 不存在）；
+// 此时列表可能为空，但那是「没问到」而不是「没有设备」，两者的处理完全不同。
+func (m *Manager) refreshDevices() ([]adb.Device, error) {
 	client, err := m.device(m.Serial())
 	if err != nil {
 		// 以前这里是静默返回缓存，界面上只表现为「未检测到设备」，
 		// 用户完全看不出真正原因是找不到 adb —— 日志里必须留下依据。
 		m.warnADB("设备检测失败: %v", err)
-		return m.Devices()
+		m.setADBError(fmt.Sprintf("找不到可用的 adb：%v", err))
+		return m.Devices(), err
 	}
-	list := client.Devices()
+	list, listErr := client.Devices()
+	if listErr != nil {
+		// adb 服务端卡死时，命令会超时而不是返回空列表。
+		// 这时界面该说的是「adb 服务端无响应」，而不是「未检测到设备」——
+		// 用户据此去插拔数据线是白费力气。
+		m.warnADB("adb 服务端无响应: %v", listErr)
+		m.setADBError(fmt.Sprintf("adb 服务端无响应：%v", listErr))
+		return m.Devices(), listErr
+	}
+	m.setADBError("")
 	if list == nil {
 		list = []adb.Device{}
 	}
@@ -351,7 +388,112 @@ func (m *Manager) RefreshDevices() []adb.Device {
 		}
 	}
 	m.mu.Unlock()
-	return list
+	return list, nil
+}
+
+// adb 自愈的节奏与窗口。
+//
+// 提成变量是为了让测试把窗口压到零：真实取值下一条用例要等 24 秒。
+var (
+	adbEmptyPollsBeforeRestart = 3
+	// adbBrokenPollsBeforeRestart 是「adb 服务端连续无响应」多少轮后动手。
+	//
+	// 比「没插手机」这一档更急：服务端卡死时每轮都要等 8 秒超时，
+	// 三轮就是半分钟，用户干等着；而且这状态不会自己恢复。
+	adbBrokenPollsBeforeRestart = 2
+	// adbRestartCooldown 是两次自动重启之间的最小间隔。
+	//
+	// 取 5 分钟而不是更短：重启服务端会掐断这台机器上所有 adb 会话，
+	// Android Studio、刷机工具都会被顺带打断。手机没插时列表会一直空，
+	// 冷却期太短就变成每分钟杀一次别人的 adb。
+	adbRestartCooldown = 5 * time.Minute
+	adbRestartSettle   = 1500 * time.Millisecond
+)
+
+// PollDevices 刷新设备列表，并在 adb 处于异常状态时重启 adb 服务端。
+//
+// adb server 会卡在两种状态里：
+//   - 进程在、端口在，但不对任何请求作出应答（实测：adb devices /
+//     kill-server / start-server 全部超时）。这种情况界面上的正确说法是
+//     「adb 服务端无响应」，而且普通的「重启服务端」救不回来——
+//     连 kill-server 都得先跟这个卡死的进程通信。
+//   - 进程在、端口在，但列不出任何设备（设备管理器里 ADB Interface 明明
+//     好好的）。这种情况重启一次几乎总能恢复。
+//
+// 以前只有点「开始共享」时 WaitForDevice 会顺手重启服务端，界面闲置时
+// 就一直显示「未检测到设备」，用户只能自己去敲 adb kill-server。
+//
+// 只在本机没有共享会话时动手：重启会拆掉正在用的 reverse 隧道。
+func (m *Manager) PollDevices() []adb.Device {
+	list, listErr := m.refreshDevices()
+	if listErr == nil && len(list) > 0 {
+		m.mu.Lock()
+		m.emptyPolls = 0
+		m.brokenPolls = 0
+		m.lastADBRestart = time.Time{}
+		m.mu.Unlock()
+		return list
+	}
+
+	m.mu.Lock()
+	if m.running {
+		m.mu.Unlock()
+		return list
+	}
+
+	// 两种异常分开计数：adb 无响应比「没插手机」严重得多，
+	// 值得更快地动手（也更容易被误判成没插手机）。
+	if listErr != nil {
+		m.brokenPolls++
+		m.emptyPolls = 0
+	} else {
+		m.emptyPolls++
+		m.brokenPolls = 0
+	}
+
+	now := time.Now()
+	threshold := adbEmptyPollsBeforeRestart
+	reason := "没识别到设备"
+	if listErr != nil {
+		threshold = adbBrokenPollsBeforeRestart
+		reason = "adb 服务端无响应"
+	}
+	due := (m.emptyPolls >= threshold || m.brokenPolls >= threshold) &&
+		(m.lastADBRestart.IsZero() || now.Sub(m.lastADBRestart) >= adbRestartCooldown)
+	if !due {
+		m.mu.Unlock()
+		return list
+	}
+	m.emptyPolls = 0
+	m.brokenPolls = 0
+	m.lastADBRestart = now
+	m.adbRestarting = true
+	restart := m.restartADB
+	m.mu.Unlock()
+
+	if restart == nil {
+		m.mu.Lock()
+		m.adbRestarting = false
+		m.mu.Unlock()
+		return list
+	}
+	err := restart()
+	m.mu.Lock()
+	m.adbRestarting = false
+	m.mu.Unlock()
+	if err != nil {
+		m.hub.Warn("连续多轮%s，重启 adb 服务端失败：%v", reason, err)
+		m.setADBError(fmt.Sprintf("重启 adb 服务端失败：%v", err))
+		return list
+	}
+	m.hub.Warn("连续多轮%s，已自动重启 adb 服务端", reason)
+
+	// 服务端起来之后重新枚举要一点时间，实测 1～2 秒；这里等不到就下一轮再说。
+	if adbRestartSettle > 0 {
+		time.Sleep(adbRestartSettle)
+	}
+	out, _ := m.refreshDevices()
+	return out
 }
 
 // cachedDetailLocked 取出缓存里这台设备的详情，机型/系统/ABI 齐全才算有效。
@@ -367,6 +509,16 @@ func (m *Manager) cachedDetailLocked(serial string) (adb.Device, bool) {
 		return adb.Device{}, false
 	}
 	return adb.Device{}, false
+}
+
+// setADBError 记录（或清除）最近一次设备枚举失败的原因。
+//
+// 这个值只给界面用：它回答的是「为什么没检测到设备」，
+// 而 lastErr 回答的是「共享为什么失败」，两者的处置动作完全不同。
+func (m *Manager) setADBError(msg string) {
+	m.mu.Lock()
+	m.adbErr = msg
+	m.mu.Unlock()
 }
 
 // warnADB 把 adb 相关故障写进日志，最多每分钟一条。
@@ -780,6 +932,8 @@ func (m *Manager) State() api.State {
 	devices := m.devices
 	started := m.started
 	selected := m.selected
+	adbErr := m.adbErr
+	adbRestarting := m.adbRestarting
 	m.mu.Unlock()
 
 	// 当前选中设备以 Manager 的实际选择为准。
@@ -797,6 +951,9 @@ func (m *Manager) State() api.State {
 		Version:    Version,
 		LastError:  lastErr,
 		ServerTime: time.Now(),
+
+		ADBError:      adbErr,
+		ADBRestarting: adbRestarting,
 	}
 
 	if sess != nil {
@@ -1215,7 +1372,8 @@ func (s *proxySession) reclaimProxy() {
 // deviceOnline 判断当前绑定的设备是否在线。
 func (s *proxySession) deviceOnline() bool {
 	serial := s.client.Serial()
-	for _, d := range s.client.Devices() {
+	list, _ := s.client.Devices()
+	for _, d := range list {
 		if d.Serial == serial && d.Ready() {
 			return true
 		}
@@ -1661,7 +1819,8 @@ func (s *tunnelSession) refreshLinkStatus() api.LinkStatus {
 	st := api.LinkStatus{CheckedAt: time.Now()}
 
 	online := false
-	for _, d := range s.client.Devices() {
+	list, _ := s.client.Devices()
+	for _, d := range list {
 		if d.Serial == s.client.Serial() && d.Ready() {
 			online = true
 			break

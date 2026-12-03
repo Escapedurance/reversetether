@@ -88,6 +88,17 @@ type State struct {
 	// AutoStartStale 表示已启用，但指向的不是当前这份 exe。
 	AutoStartStale bool `json:"autoStartStale,omitempty"`
 
+	// ADBError 描述最近一次设备枚举失败的原因。
+	//
+	// 它和「没插手机」是两回事：枚举失败时设备列表可能是空的，
+	// 但那是「没问到」而不是「没有」。界面若一律显示「未检测到设备」，
+	// 用户会去插拔数据线——而问题其实在电脑上（adb 服务端卡死、adb 找不到）。
+	// 为空表示最近一次枚举正常。
+	ADBError string `json:"adbError,omitempty"`
+
+	// ADBRestarting 表示程序正在自动重启 adb 服务端以自愈。
+	ADBRestarting bool `json:"adbRestarting,omitempty"`
+
 	// LinkStatus 描述手机到电脑这条链路的实时健康状况。
 	LinkStatus LinkStatus `json:"linkStatus"`
 }

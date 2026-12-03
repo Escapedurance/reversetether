@@ -166,6 +166,23 @@ export default function App() {
           </div>
         )}
 
+        {backend.adbError && (
+          <div className="alert alert-error" role="alert">
+            <span className="alert-icon" aria-hidden="true">
+              ✕
+            </span>
+            <div className="alert-body">
+              <strong>adb 无法通信{backend.adbRestarting ? '（正在自动重启）' : ''}</strong>
+              <span>
+                {backend.adbError}
+                {backend.adbRestarting
+                  ? '：程序正在重启 adb 服务端，请稍候几秒。'
+                  : '：问题在电脑上而不是手机上，请关闭占用 adb 的其他工具（Android Studio、模拟器等）后重试。'}
+              </span>
+            </div>
+          </div>
+        )}
+
         {backend.lastError && (
           <div className="alert alert-warn" role="alert">
             <span className="alert-icon" aria-hidden="true">
@@ -209,6 +226,8 @@ export default function App() {
             selectedSerial={serial}
             onSelectSerial={setSerial}
             onRefresh={() => void backend.refreshDevices()}
+            adbError={backend.adbError}
+            adbRestarting={backend.adbRestarting}
           />
           <StatsPanel
             stats={state?.stats}

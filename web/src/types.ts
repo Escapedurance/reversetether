@@ -68,6 +68,10 @@ export interface State {
   phoneProxy: string;
   rooted: boolean;
   lastError: string;
+  /** 最近一次设备枚举失败的原因；空表示枚举正常 */
+  adbError?: string;
+  /** 正在自动重启 adb 服务端以自愈 */
+  adbRestarting?: boolean;
   version: string;
   serverTime: string;
   linkStatus: LinkStatus;
