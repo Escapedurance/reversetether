@@ -37,6 +37,10 @@ type device interface {
 	Push(local, remote string) error
 	Chmod(remote string, mode string) error
 	HasRoot() bool
+	ClearRootCache()
+	StartRootBackground(command, logFile string) (string, error)
+	RootProcessRunning(name string) bool
+	CleanupRootRoutes(tunName string)
 	Prop(name string) string
 
 	// 端口反转。
@@ -52,6 +56,7 @@ type device interface {
 
 	// 手机端 App。
 	HasPackage(pkg string) bool
+	InstallAPK(localPath string) error
 	LaunchTetherApp(pkg string, port int, dns string) (string, error)
 	APKRunning(pkg string) bool
 	ForceStopPackage(pkg string)
@@ -61,6 +66,7 @@ type device interface {
 
 	// 网络可达性。
 	HasDefaultNetwork() bool
+	HasPhysicalNetwork() bool
 	CanReachHostPort(port int) bool
 }
 

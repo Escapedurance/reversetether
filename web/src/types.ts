@@ -1,7 +1,7 @@
 // 与后端 internal/api/types.go 保持一致的数据契约。
 // 字段名必须完全一致，避免前端静默失效。
 
-export type Mode = 'proxy' | 'tunnel';
+export type Mode = 'apk' | 'root';
 
 export interface ModeInfo {
   id: Mode;
@@ -31,7 +31,6 @@ export interface Stats {
   upSpeed: number;
   downSpeed: number;
   tcpConns: number;
-  socksConns: number;
   tcpActive: number;
   udpActive: number;
 }
@@ -39,7 +38,6 @@ export interface Stats {
 export interface Config {
   mode: Mode;
   port: number;
-  proxyPort: number;
   dns: string;
   waitSec: number;
   serial: string;
@@ -50,7 +48,6 @@ export interface LinkStatus {
   message: string;
   reverseAlive: boolean;
   deviceOnline: boolean;
-  proxyMatches: boolean;
   checkedAt: string;
 }
 
@@ -63,9 +60,6 @@ export interface State {
   config: Config;
   stats: Stats;
   uptimeSecs: number;
-  proxyAddr: string;
-  socksAddr: string;
-  phoneProxy: string;
   rooted: boolean;
   lastError: string;
   /** 最近一次设备枚举失败的原因；空表示枚举正常 */
@@ -92,7 +86,6 @@ export interface LogEntry {
 export interface StartRequest {
   mode: Mode;
   port: number;
-  proxyPort: number;
   dns: string;
   waitSec: number;
   serial: string;
@@ -102,9 +95,9 @@ export interface StopRequest {
   mode: Mode;
 }
 
-export interface ConfigRequest {  mode: Mode;
+export interface ConfigRequest {
+  mode: Mode;
   port: number;
-  proxyPort: number;
   dns: string;
   waitSec: number;
   serial: string;

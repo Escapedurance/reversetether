@@ -26,6 +26,8 @@ type Options struct {
 	// 但「建了」和「让用户看见」是两件事 —— 启动时用户只是想让它在后台待命，
 	// 弹一个窗口出来只会碍事。托盘图标照样在，点它就能把窗口叫回来。
 	StartHidden bool
+	// Debug 允许在 WebView2 窗口中打开开发者工具（F12），仅开发态使用。
+	Debug bool
 }
 
 // Open 打开界面窗口。

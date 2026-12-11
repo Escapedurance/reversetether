@@ -6,14 +6,14 @@ package api
 
 import "time"
 
-// Mode 是共享模式。
+// Mode 是共享模式（仅保留 App 模式与 Root 模式）。
 type Mode string
 
 const (
-	// ModeProxy 是免 root 模式：手机不装任何东西，系统代理指向电脑上的代理。
-	ModeProxy Mode = "proxy"
-	// ModeTunnel 是 root 全隧道模式：设备端跑独立 ELF，IP 层全量转发。
-	ModeTunnel Mode = "tunnel"
+	// ModeAPK 是 App 全隧道模式：手机端运行 VpnService App 建立 tun，免 root、飞行模式可用。
+	ModeAPK Mode = "apk"
+	// ModeRoot 是 Root 全隧道模式：设备端以 root 权限运行独立程序 rvtdev 建立 tun，零安装且启用 AES-256-GCM 加密认证。
+	ModeRoot Mode = "root"
 )
 
 // ModeInfo 描述一种模式的可用性与说明。
@@ -39,24 +39,22 @@ type DeviceInfo struct {
 
 // Stats 是流量与会话统计。
 type Stats struct {
-	Active     int64 `json:"active"`
-	Total      int64 `json:"total"`
-	BytesUp    int64 `json:"bytesUp"`
-	BytesDown  int64 `json:"bytesDown"`
-	Failures   int64 `json:"failures"`
-	UpSpeed    int64 `json:"upSpeed"`
-	DownSpeed  int64 `json:"downSpeed"`
-	TCPConns   int64 `json:"tcpConns"`
-	SOCKSConns int64 `json:"socksConns"`
-	TCPActive  int64 `json:"tcpActive"`
-	UDPActive  int64 `json:"udpActive"`
+	Active    int64 `json:"active"`
+	Total     int64 `json:"total"`
+	BytesUp   int64 `json:"bytesUp"`
+	BytesDown int64 `json:"bytesDown"`
+	Failures  int64 `json:"failures"`
+	UpSpeed   int64 `json:"upSpeed"`
+	DownSpeed int64 `json:"downSpeed"`
+	TCPConns  int64 `json:"tcpConns"`
+	TCPActive int64 `json:"tcpActive"`
+	UDPActive int64 `json:"udpActive"`
 }
 
 // Config 是用户可调的运行参数。
 type Config struct {
 	Mode    Mode   `json:"mode"`
 	Port    int    `json:"port"`
-	Proxy   int    `json:"proxyPort"`
 	DNS     string `json:"dns"`
 	WaitSec int    `json:"waitSec"`
 	Serial  string `json:"serial"`
@@ -72,9 +70,6 @@ type State struct {
 	Config     Config       `json:"config"`
 	Stats      Stats        `json:"stats"`
 	UptimeSecs int64        `json:"uptimeSecs"`
-	ProxyAddr  string       `json:"proxyAddr"`
-	SOCKSAddr  string       `json:"socksAddr"`
-	PhoneProxy string       `json:"phoneProxy"`
 	Rooted     bool         `json:"rooted"`
 	LastError  string       `json:"lastError"`
 	Version    string       `json:"version"`
@@ -89,11 +84,6 @@ type State struct {
 	AutoStartStale bool `json:"autoStartStale,omitempty"`
 
 	// ADBError 描述最近一次设备枚举失败的原因。
-	//
-	// 它和「没插手机」是两回事：枚举失败时设备列表可能是空的，
-	// 但那是「没问到」而不是「没有」。界面若一律显示「未检测到设备」，
-	// 用户会去插拔数据线——而问题其实在电脑上（adb 服务端卡死、adb 找不到）。
-	// 为空表示最近一次枚举正常。
 	ADBError string `json:"adbError,omitempty"`
 
 	// ADBRestarting 表示程序正在自动重启 adb 服务端以自愈。
@@ -104,9 +94,6 @@ type State struct {
 }
 
 // LinkStatus 描述链路健康状况。
-//
-// 手机端的系统代理一旦指向一个失效的端口，手机会直接断网且毫无提示，
-// 所以界面必须把这条链路的真实状态显式展示出来。
 type LinkStatus struct {
 	// OK 表示链路完好，手机的流量能到达电脑。
 	OK bool `json:"ok"`
@@ -116,8 +103,6 @@ type LinkStatus struct {
 	ReverseAlive bool `json:"reverseAlive"`
 	// DeviceOnline 表示设备当前是否在线。
 	DeviceOnline bool `json:"deviceOnline"`
-	// ProxyMatches 表示手机上的系统代理是否仍指向我们设置的端口。
-	ProxyMatches bool `json:"proxyMatches"`
 	// CheckedAt 是最近一次检查时间。
 	CheckedAt time.Time `json:"checkedAt"`
 }
@@ -133,7 +118,6 @@ type LogEntry struct {
 type StartRequest struct {
 	Mode    Mode   `json:"mode"`
 	Port    int    `json:"port"`
-	Proxy   int    `json:"proxyPort"`
 	DNS     string `json:"dns"`
 	WaitSec int    `json:"waitSec"`
 	Serial  string `json:"serial"`
@@ -153,7 +137,6 @@ type AutoStartRequest struct {
 type ConfigRequest struct {
 	Mode    Mode   `json:"mode"`
 	Port    int    `json:"port"`
-	Proxy   int    `json:"proxyPort"`
 	DNS     string `json:"dns"`
 	WaitSec int    `json:"waitSec"`
 	Serial  string `json:"serial"`

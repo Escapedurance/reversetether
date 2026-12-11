@@ -4,13 +4,12 @@
 [![Go](https://img.shields.io/badge/go-1.27%2B-blue)](https://go.dev)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-让 Android 手机通过 USB 借用电脑的网络上网。提供三种模式：
+让 Android 手机通过 USB 借用电脑的网络上网。提供两种全隧道模式：
 
 | 模式 | 手机端要求 | 覆盖范围 | 说明 |
 | --- | --- | --- | --- |
-| **代理模式**（默认） | 无需安装、无需 root | 遵守系统代理的应用 | 电脑起 HTTP/SOCKS5 代理，手机系统全局代理指向它 |
-| **全隧道模式** | 需要 root | 全部应用，IP 层全量转发 | 设备端跑独立 ELF 程序建立 tun，效果等同完整 VPN |
-| **全隧道（App 模式）** | 装 `rvt-tether.apk`，无需 root | 全部应用，含 UDP / QUIC | 手机端 VpnService 建 tun，数据面与上一行相同；**发行包默认走这条** |
+| **App 模式**（默认） | 装 `rvt-tether.apk`，无需 root | 全部应用，含 UDP / QUIC | 手机端 VpnService 建 tun，飞行模式可用，首次连接支持自动安装 |
+| **Root 模式** | 需要 root，无需装 App | 全部应用，含 UDP / QUIC | 设备端跑独立 ELF 程序建立 tun，**启用一次性密钥 AES-256-GCM 双向加密认证** |
 
 界面是电脑上的桌面应用：Windows 下用 WebView2 嵌入独立窗口，其他平台回退到系统浏览器。
 
@@ -54,45 +53,36 @@ cd reversetether
 所以周期性的设备刷新不会弹出任何黑窗口——这是早期版本"黑窗反复闪"的根因。
 
 
-### 免 root 代理模式（推荐先试这个）
+### App 模式（免 Root，默认推荐）
 
 1. 手机用数据线连电脑，开启「开发者选项 → USB 调试」，在手机上点「允许 USB 调试」
-2. 启动应用后选「免 Root 代理」，点「连接共享」
+2. 启动应用后选「App 模式」，点「连接共享」
+3. 若手机尚未安装 `rvt-tether.apk`，程序会自动推送安装；首次启动在手机上点一次「允许 VPN 授权」即可
 
-手机端**什么都不用装**。应用会做两件事：
+手机端通过 `VpnService` 建立虚拟网卡，所有应用及 UDP / QUIC 流量均经 `adb reverse` 走电脑中继出网，**飞行模式或无 SIM 卡时同样可用**。
 
-```
-adb reverse tcp:31418 tcp:31418          # 把电脑的代理端口转给手机
-adb shell settings put global http_proxy 127.0.0.1:31418
-```
-
-第二条把手机系统全局代理指向电脑。遵守系统代理的应用（浏览器、多数基于
-OkHttp / HttpURLConnection 的应用）从此走电脑网络。
-
-> **必须知道的局限**
->
-> - 只有**遵守系统代理设置**的应用会走电脑网络。部分 App 自己实现了网络栈，忽略系统代理，这类 App 不受影响。
-> - **UDP / QUIC（HTTP3）流量不会被代理**。浏览器通常会回退到 TCP，但游戏、语音通话等纯 UDP 场景不可用。
-> - 手机端开启「始终使用自己的 DNS」时，域名解析仍走手机本地。
-> - 停止共享会恢复手机原本的代理设置；如果期间你手动改过代理，程序会保留你的改动。
-
-### root 全隧道模式
+### Root 模式（免安装，加密认证）
 
 设备需已 root（`su` 可用）。
 
 ```bash
 ./build.sh device        # 编译设备端程序 dist/rvtdev-<abi>
+# 需要代码与字符串混淆时：
+OBFUSCATE=1 ./build.sh all        # Windows 用 .\build.ps1 all -Obfuscate
 ```
 
-然后在界面上选「Root 全隧道」，点「连接共享」。程序会：
+然后在界面上选「Root 模式」，点「连接共享」。程序会：
 
-```
-adb push dist/rvtdev-arm64 /data/local/tmp/rvtdev
-adb shell su -c 'nohup /data/local/tmp/rvtdev -relay 127.0.0.1:31416 ... &'
-```
+1. 为本次会话生成一次性 256-bit 随机密钥，以 `0600` 权限推送至 `/data/local/tmp/rvtdev.key`（`rvtdev` 读取后立即销毁）；
+2. 启动中继并强制开启 `RVTS`（AES-256-GCM）双向认证加密，拒绝本机或手机上其他非法应用直连中继端口；
+3. 设备端 `rvtdev` 建立 `/dev/net/tun` 并配置策略路由接管全部流量，停止时自动撤销路由。
 
-设备端程序自行 `open /dev/net/tun` 建立 tun、用 `ip rule` + 独立路由表把手机流量全部导进 tun，
-再用用户态协议栈按流转发到电脑中继。停止时恢复路由表。
+> **Root 模式的 DNS 限制**：Android 10 起 netd 的 `ndc resolver` 已被移除，Root 模式依赖物理网络（移动数据 / WiFi）提供 DNS 服务器地址；**飞行模式 / 没插卡 / WiFi 全关时请改用 App 模式**。
+
+### 本地安全防护
+
+- **管理 API 令牌鉴权**：桌面端每次启动自动生成 256-bit 随机令牌，除极简单实例探活 `/api/health` 外，所有 `/api/*` 请求均校验 `X-RVT-Token` / `Authorization: Bearer` / `HttpOnly; SameSite=Strict` Cookie，并拦截非本机 Host（防 DNS 重绑定）与跨站请求（防 CSRF）。
+- **代码混淆**：支持 Go `garble -literals -tiny -seed=random`、前端 Vite 生产压缩去 `console`/`debugger`/`sourcemap`、以及 `xposed-fakenet` R8 混淆。
 
 ---
 
@@ -101,51 +91,21 @@ adb shell su -c 'nohup /data/local/tmp/rvtdev -relay 127.0.0.1:31416 ... &'
 ```
 ┌──────────── Android 设备 ────────────┐      ┌──────────── 电脑 ────────────┐
 │                                         │      │                                 │
-│  代理模式：系统全局代理 ────────────────┼─────►│  rvt.exe                       │
-│    （手机端零安装）                      │      │    ├─ HTTP/SOCKS5 代理           │
-│                                         │      │    └─ 隧道中继                 │
-│  全隧道模式：rvtdev（独立 ELF，需 root） │      │                                 │
-│    ├─ /dev/net/tun (10.66.0.1/24)       │      │  WebView2 窗口                 │
-│    ├─ gVisor netstack 处理 TCP/UDP      │◄────►│    └─ React 界面 (SSE 实时)    │
-│    └─ 每流一条隧道 TCP ──────────────────┼─adb─►│                                 │
+│  App 模式：rvt-tether.apk (VpnService)  │      │  rvt.exe                       │
+│  Root 模式：rvtdev（独立 ELF，需 root）  │      │    ├─ 隧道中继 (RVTS / RVTP)   │
+│    ├─ tun (10.66.0.1/24)                │      │    └─ WebAPI (Token 鉴权)      │
+│    ├─ pkg/tuncore (gVisor netstack)     │◄────►│  WebView2 窗口                 │
+│    └─ 每流一条隧道 TCP ──────────────────┼─adb─►│    └─ React 界面 (SSE 实时)    │
 └─────────────────────────────────────────┘ reverse└─────────────────────────────┘
 ```
 
-### 为什么代理模式能做到「零安装」
+### 共享数据面与隧道协议（`pkg/tuncore` + `internal/protocol`）
 
-Android 允许通过 adb 修改系统全局代理（`settings put global http_proxy`），
-而 `adb reverse` 让手机的 `127.0.0.1:31418` 直通电脑的同端口。
-两者一叠加，手机上任何遵守系统代理的应用都会把请求交给电脑，
-**不需要在手机上装任何东西**。
+App 模式与 Root 模式共享同一套基于 gVisor netstack 的用户态协议栈（`pkg/tuncore`），
+采用「每条流一条独立 TCP 连接」设计，避开多路复用的队头阻塞。
 
-代价是覆盖面：只有遵守系统代理的应用走这条路，UDP 完全不通。
-
-### 为什么全隧道模式也不用装 APK
-
-root 设备可以直接 `open /dev/net/tun` 建立 tun 设备。
-设备端程序（`cmd/rvtdev`）把 tun 里的 IP 包交给 gVisor netstack 处理，
-按流建立隧道连接发回电脑，由电脑中继访问真实互联网。
-
-隧道协议沿用经典的「每条流一条独立 TCP 连接」设计，避开多路复用的队头阻塞，
-重连与错误隔离也更简单。
-
-### 隧道协议（`internal/protocol`）
-
-手机 → 电脑，开头是握手，之后是裸字节流：
-
-```
-magic    4B   "RVTP"
-version  1B   0x01
-proto    1B   0x06=TCP / 0x11=UDP
-addrType 1B   0x01=IPv4 / 0x02=IPv6
-addr     4B 或 16B
-port     2B   大端
-
-电脑 → 手机
-status   1B   0x00=OK / 0x01=拒绝 / 0x02=不可达
-```
-
-UDP 在握手之后按 `2 字节长度 + 载荷` 分帧。IPv4 握手共 13 字节，IPv6 共 25 字节。
+- **加密协议（`RVTS` v2，Root 模式强制启用）**：使用每次会话随机生成的 256-bit 密钥 + 双方随机 Nonce 派生独立上下行密钥，握手头与后续全量数据流均经 AES-256-GCM 分帧认证加密。
+- **兼容协议（`RVTP` v1，当前预编译 APK 使用）**：4 字节魔数 `"RVTP"` + 版本 + 协议号 + 地址族 + 目标地址/端口。
 
 ---
 

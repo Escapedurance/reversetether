@@ -10,9 +10,12 @@ module github.com/Escapedurance/reversetether/legacy
 go 1.27.3
 
 require (
+	github.com/Escapedurance/reversetether v0.0.0
 	golang.org/x/sys v0.50.0
 	gvisor.dev/gvisor v0.0.0-20261126195700-26a23e1b54ab
 )
+
+replace github.com/Escapedurance/reversetether => ..
 
 require (
 	github.com/google/btree v1.1.2 // indirect

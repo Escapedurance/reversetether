@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { API_BASE } from '../api';
+import { API_BASE, getAuthToken } from '../api';
 import type { LogEntry, State } from '../types';
 
 export type StreamStatus = 'connecting' | 'open' | 'retrying' | 'closed';
@@ -8,8 +8,8 @@ export type StreamEvent =
   | { type: 'state'; data: State }
   | { type: 'log'; data: LogEntry };
 
-const MAX_BACKOFF_MS = 30_000;
-const BASE_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = import.meta.env.DEV ? 3_000 : 30_000;
+const BASE_BACKOFF_MS = import.meta.env.DEV ? 500 : 1_000;
 
 /**
  * 订阅后端 SSE (/api/events)，断线后按指数退避重连，最长退避 30s。
@@ -32,11 +32,16 @@ export function useEventStream(
     let timer: number | undefined;
     let attempt = 0;
     let disposed = false;
+    let lastBootId = '';
 
     const connect = () => {
       if (disposed) return;
       setStatus(attempt === 0 ? 'connecting' : 'retrying');
-      source = new EventSource(`${API_BASE}/events`);
+      const token = getAuthToken();
+      const eventsUrl = token
+        ? `${API_BASE}/events?token=${encodeURIComponent(token)}`
+        : `${API_BASE}/events`;
+      source = new EventSource(eventsUrl);
 
       source.onopen = () => {
         attempt = 0;
@@ -59,6 +64,21 @@ export function useEventStream(
         }
         handlerRef.current({ type, data } as StreamEvent);
       };
+
+      source.addEventListener('boot', (ev: MessageEvent<string>) => {
+        try {
+          const payload = JSON.parse(ev.data) as { id?: string };
+          const id = payload?.id ?? '';
+          if (!id) return;
+          if (lastBootId && lastBootId !== id && import.meta.env.DEV) {
+            window.location.reload();
+            return;
+          }
+          lastBootId = id;
+        } catch {
+          /* ignore malformed boot event */
+        }
+      });
 
       source.addEventListener('state', (ev: MessageEvent<string>) => {
         deliver('state', ev.data);

@@ -77,14 +77,14 @@ func TestStopWithoutSession(t *testing.T) {
 func TestConfigRoundTrip(t *testing.T) {
 	m := New()
 	def := m.Config()
-	if def.Mode != api.ModeProxy {
-		t.Errorf("默认模式 = %q，期望 proxy", def.Mode)
+	if def.Mode != api.ModeAPK {
+		t.Errorf("默认模式 = %q，期望 apk", def.Mode)
 	}
-	if def.Port != DefaultTunnelPort || def.Proxy != DefaultProxyPort {
-		t.Errorf("默认端口 = %d/%d，期望 %d/%d", def.Port, def.Proxy, DefaultTunnelPort, DefaultProxyPort)
+	if def.Port != DefaultTunnelPort {
+		t.Errorf("默认端口 = %d，期望 %d", def.Port, DefaultTunnelPort)
 	}
 
-	want := api.Config{Mode: api.ModeTunnel, Port: 40000, Proxy: 40001, DNS: "1.1.1.1", WaitSec: 30}
+	want := api.Config{Mode: api.ModeRoot, Port: 40000, DNS: "1.1.1.1", WaitSec: 30}
 	m.SetConfig(want)
 	if got := m.Config(); got != want {
 		t.Errorf("配置 = %+v，期望 %+v", got, want)
@@ -149,19 +149,21 @@ func TestAvailableModesWithoutDevice(t *testing.T) {
 		t.Fatalf("模式数量 = %d，期望 2", len(infos))
 	}
 
-	var tunnel *api.ModeInfo
-	for i := range infos {
-		if infos[i].ID == api.ModeTunnel {
-			tunnel = &infos[i]
+	for _, want := range []api.Mode{api.ModeAPK, api.ModeRoot} {
+		var found *api.ModeInfo
+		for i := range infos {
+			if infos[i].ID == want {
+				found = &infos[i]
+			}
 		}
-	}
-	if tunnel == nil {
-		t.Fatal("缺少 tunnel 模式")
-	}
-	if tunnel.Available {
-		t.Error("没有设备时 tunnel 模式不应可用")
-	}
-	if tunnel.Unavailable == "" {
-		t.Error("不可用时应给出原因")
+		if found == nil {
+			t.Fatalf("缺少 %s 模式", want)
+		}
+		if found.Available {
+			t.Errorf("没有设备时 %s 模式不应可用", want)
+		}
+		if found.Unavailable == "" {
+			t.Errorf("%s 不可用时应给出原因", want)
+		}
 	}
 }

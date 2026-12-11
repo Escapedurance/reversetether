@@ -1,4 +1,4 @@
-package devcore
+package tuncore
 
 import (
 	"io"
@@ -29,36 +29,36 @@ func TestParseCIDR(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		got, ones, err := parseCIDR(c.in, 24)
+		got, ones, err := ParseCIDR(c.in, 24)
 		if c.wantErr {
 			if err == nil {
-				t.Errorf("parseCIDR(%q) 应当报错，得到 %v/%d", c.in, got, ones)
+				t.Errorf("ParseCIDR(%q) 应当报错，得到 %v/%d", c.in, got, ones)
 			}
 			continue
 		}
 		if err != nil {
-			t.Errorf("parseCIDR(%q) 报错: %v", c.in, err)
+			t.Errorf("ParseCIDR(%q) 报错: %v", c.in, err)
 			continue
 		}
 		if ones != c.wantOnes {
-			t.Errorf("parseCIDR(%q) 前缀 = %d，期望 %d", c.in, ones, c.wantOnes)
+			t.Errorf("ParseCIDR(%q) 前缀 = %d，期望 %d", c.in, ones, c.wantOnes)
 		}
 		want := net.ParseIP(c.wantIP)
 		if v4 := want.To4(); v4 != nil {
 			// IPv4 存在前 4 字节，其余必须为 0，否则拿去 AddrFrom4 会带进脏数据。
 			if net.IP(got[:4]).String() != v4.String() {
-				t.Errorf("parseCIDR(%q) 地址 = %v，期望 %v", c.in, net.IP(got[:4]), v4)
+				t.Errorf("ParseCIDR(%q) 地址 = %v，期望 %v", c.in, net.IP(got[:4]), v4)
 			}
 			continue
 		}
 		if net.IP(got[:]).String() != want.String() {
-			t.Errorf("parseCIDR(%q) 地址 = %v，期望 %v", c.in, net.IP(got[:]), want)
+			t.Errorf("ParseCIDR(%q) 地址 = %v，期望 %v", c.in, net.IP(got[:]), want)
 		}
 	}
 }
 
 func TestIPOf(t *testing.T) {
-	v4 := ipOf(tcpip.AddrFrom4([4]byte{93, 184, 216, 34}))
+	v4 := IPOf(tcpip.AddrFrom4([4]byte{93, 184, 216, 34}))
 	if got := v4.String(); got != "93.184.216.34" {
 		t.Errorf("IPv4 转换 = %q", got)
 	}
@@ -68,7 +68,7 @@ func TestIPOf(t *testing.T) {
 
 	var a16 [16]byte
 	a16[0], a16[15] = 0xfd, 0x01
-	v6 := ipOf(tcpip.AddrFrom16(a16))
+	v6 := IPOf(tcpip.AddrFrom16(a16))
 	if len(v6) != net.IPv6len {
 		t.Errorf("IPv6 长度 = %d，期望 %d", len(v6), net.IPv6len)
 	}
@@ -84,7 +84,7 @@ func TestCounterConnCountsBothDirections(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
 
-	wrapped := counterConn{Conn: client, up: &up, down: &down}
+	wrapped := CounterConn{Conn: client, Up: &up, Down: &down}
 
 	written := make(chan struct{})
 	go func() {
@@ -160,17 +160,17 @@ func tcpPair(t *testing.T) (net.Conn, net.Conn) {
 func TestPipeBothWaysHalfClose(t *testing.T) {
 	// 本机回环的半关闭被过滤驱动破坏时（实测火绒网络防护），
 	// shutdown(SHUT_WR) 之后反向数据全部丢失，用例必然失败。
-	// 这是环境问题，不是 pipeBothWays 的缺陷。
+	// 这是环境问题，不是 PipeBothWays 的缺陷。
 	if !loopback.TCPHalfCloseSupported() {
 		t.Skip("本机 127.0.0.1 上的 TCP 半关闭不可用（疑似安全软件拦截 loopback），跳过")
 	}
-	// devX 是设备侧，relayX 是隧道侧；中间两条由 pipeBothWays 对接。
+	// devX 是设备侧，relayX 是隧道侧；中间两条由 PipeBothWays 对接。
 	dev, devTunnel := tcpPair(t)
 	relay, relayDev := tcpPair(t)
 
 	done := make(chan struct{})
 	go func() {
-		pipeBothWays(devTunnel, relayDev)
+		PipeBothWays(devTunnel, relayDev)
 		close(done)
 	}()
 
@@ -200,13 +200,13 @@ func TestPipeBothWaysHalfClose(t *testing.T) {
 		t.Fatalf("设备侧没收到响应: %v", err)
 	}
 
-	// 两个方向都结束后，pipeBothWays 必须返回，不能留下泄漏的 goroutine。
+	// 两个方向都结束后，PipeBothWays 必须返回，不能留下泄漏的 goroutine。
 	_ = relay.(*net.TCPConn).CloseWrite()
 	_ = dev.Close()
 	_ = relay.Close()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("两个方向都结束后 pipeBothWays 仍未返回")
+		t.Fatal("两个方向都结束后 PipeBothWays 仍未返回")
 	}
 }

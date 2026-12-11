@@ -193,6 +193,54 @@ func TestUDPDNSRewrite(t *testing.T) {
 	}
 }
 
+// TestUDPDNSRewriteAnyTarget 覆盖 root 模式：手机把 DNS 指向运营商/路由器
+// 地址（电脑侧根本不可达），打开 SetRewriteAllDNS 后仍要改发上游。
+func TestUDPDNSRewriteAnyTarget(t *testing.T) {
+	upstream := udpEchoServer(t)
+	srv := NewServer(upstream.IP.String(), "10.66.0.1", false, nil)
+	srv.dnsPort = fmt.Sprint(upstream.Port)
+	srv.SetRewriteAllDNS(true)
+	relay := startServer(t, srv)
+
+	// 目标不是虚拟网关，而是物理网络下发的私有地址。
+	hdr := protocol.NewHeader(protocol.ProtoUDP, net.ParseIP("192.168.1.1"), 53)
+	conn := handshake(t, relay, hdr)
+	defer conn.Close()
+
+	payload := []byte("query-payload")
+	if err := protocol.WriteFrame(conn, payload); err != nil {
+		t.Fatalf("发送帧失败: %v", err)
+	}
+	buf := make([]byte, 65535)
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := protocol.ReadFrame(conn, buf)
+	if err != nil {
+		t.Fatalf("接收帧失败: %v（DNS 没有被改发上游）", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("DNS 改写后回包不一致: %q", got)
+	}
+}
+
+// TestDNSRewriteOffByDefault 确认默认不碰非虚拟网关的 53 端口流量：
+// 不然手机直连公网 DNS 也会被强行改写，配置了特定 DNS 的用户会莫名失效。
+func TestDNSRewriteOffByDefault(t *testing.T) {
+	srv := NewServer("223.5.5.5", "10.66.0.1", false, nil)
+	hdr := protocol.NewHeader(protocol.ProtoUDP, net.ParseIP("192.168.1.1"), 53)
+	if srv.shouldRewriteDNS(&hdr) {
+		t.Error("默认不应改写非虚拟网关目标的 DNS")
+	}
+	srv.SetRewriteAllDNS(true)
+	if !srv.shouldRewriteDNS(&hdr) {
+		t.Error("打开 SetRewriteAllDNS 后应当改写")
+	}
+	// 没有上游 DNS 时改写没有意义，必须保持原目标。
+	srv.upstreamDNS = ""
+	if srv.shouldRewriteDNS(&hdr) {
+		t.Error("没有上游 DNS 时不应改写")
+	}
+}
+
 func TestRejectSelfLoop(t *testing.T) {
 	srv := NewServer("223.5.5.5", "", false, nil)
 	relay := startServer(t, srv)

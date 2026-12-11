@@ -60,12 +60,12 @@ export function RateChart({ samples, width = 560, height = 190 }: Props) {
     >
       <defs>
         <linearGradient id={gradUp} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(88,166,255,0.45)" />
-          <stop offset="100%" stopColor="rgba(88,166,255,0.02)" />
+          <stop offset="0%" stopColor="rgba(56,189,248,0.36)" />
+          <stop offset="100%" stopColor="rgba(56,189,248,0.02)" />
         </linearGradient>
         <linearGradient id={gradDown} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(63,185,80,0.4)" />
-          <stop offset="100%" stopColor="rgba(63,185,80,0.02)" />
+          <stop offset="0%" stopColor="rgba(34,197,94,0.36)" />
+          <stop offset="100%" stopColor="rgba(34,197,94,0.02)" />
         </linearGradient>
       </defs>
 

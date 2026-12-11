@@ -40,18 +40,18 @@ func systemDNS() string {
 }
 
 func firstDNSFrom(addrs *windows.IpAdapterAddresses) string {
+	var candidates []net.IP
 	for a := addrs; a != nil; a = a.Next {
 		if a.OperStatus != windows.IfOperStatusUp {
 			continue
 		}
 		for dns := a.FirstDnsServerAddress; dns != nil; dns = dns.Next {
-			ip := sockaddrIP(dns.Address.Sockaddr)
-			if ip != nil && !ip.IsUnspecified() {
-				return ip.String()
+			if ip := sockaddrIP(dns.Address.Sockaddr); ip != nil {
+				candidates = append(candidates, ip)
 			}
 		}
 	}
-	return ""
+	return pickBestDNS(candidates)
 }
 
 func sockaddrIP(sa *syscall.RawSockaddrAny) net.IP {

@@ -188,3 +188,27 @@ func TestDNSCacheRewritesTransactionID(t *testing.T) {
 		t.Fatalf("缓存原始报文被污染: got %#x want %#x", id, 0x1234)
 	}
 }
+
+func TestShouldPreferDoT(t *testing.T) {
+	cases := []struct {
+		desc    string
+		dotOn   bool
+		name    string
+		hasName bool
+		want    bool
+	}{
+		{"未启用 DoT 一律不优先", false, "play.googleapis.com", true, false},
+		{"境外 Google Play 域名优先 DoT", true, "play.googleapis.com", true, true},
+		{"Google 下载 CDN 域名优先 DoT", true, "redirector.gvt1.com", true, true},
+		{"Google dl 域名优先 DoT", true, "dl.google.com", true, true},
+		{"国内白名单域名走明文 DNS", true, "www.qq.com", true, false},
+		{"国内小红书子域名走明文 DNS", true, "edith.xiaohongshu.com", true, false},
+		{"解析不到域名时保守走 DoT", true, "", false, true},
+	}
+	for _, c := range cases {
+		if got := shouldPreferDoT(c.dotOn, c.name, c.hasName); got != c.want {
+			t.Errorf("%s: shouldPreferDoT(%v, %q, %v) = %v, want %v",
+				c.desc, c.dotOn, c.name, c.hasName, got, c.want)
+		}
+	}
+}

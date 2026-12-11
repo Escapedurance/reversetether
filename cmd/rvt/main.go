@@ -61,11 +61,12 @@ func main() {
 		noWin   = flag.Bool("no-window", false, "只启动服务，不打开窗口")
 		hidden  = flag.Bool("hidden", false, "启动时不显示窗口，只留托盘图标")
 		port    = flag.Int("port", app.DefaultTunnelPort, "隧道端口")
-		proxy   = flag.Int("proxy", app.DefaultProxyPort, "HTTP 代理端口")
 		dns     = flag.String("dns", "", "上游 DNS，留空自动探测")
 		waitSec = flag.Int("wait", app.DefaultWaitSec, "等待设备接入的秒数")
 		guard   = flag.Bool("guard", false, "守护模式：拉起主进程，异常退出时自动重启")
 		single  = flag.Bool("no-guard", false, "单进程模式：不启动守护，进程退出即结束")
+		dev     = flag.Bool("dev", false, "开发热更新模式：桌面窗口内自动热重载前后端")
+		uiPort  = flag.Int("ui-port", 5173, "开发热更新模式下的界面服务端口")
 
 		autoStarted     = flag.Bool("autostart", false, "内部使用：由开机启动项拉起")
 		enableAutostart = flag.Bool("enable-autostart", false, "写入开机自启项后退出")
@@ -75,6 +76,10 @@ func main() {
 
 	if *guard {
 		runGuard()
+		return
+	}
+	if *dev {
+		runDev(*addr, *uiPort)
 		return
 	}
 
@@ -136,9 +141,8 @@ func main() {
 
 	mgr := app.New()
 	mgr.SetConfig(api.Config{
-		Mode:    api.ModeProxy,
+		Mode:    api.ModeAPK,
 		Port:    *port,
-		Proxy:   *proxy,
 		DNS:     *dns,
 		WaitSec: *waitSec,
 	})
@@ -182,6 +186,15 @@ func main() {
 	}()
 
 	srv := webapi.New(mgr, assets.FS())
+	sessionToken := os.Getenv("RVT_API_TOKEN")
+	if sessionToken == "" {
+		var err error
+		sessionToken, err = webapi.GenerateToken()
+		if err != nil {
+			ui.Fatalf(appTitle, "生成界面会话令牌失败: %v", err)
+		}
+	}
+	srv.SetAuthToken(sessionToken)
 	// 开机自启的读写都落在 HKCU 的 Run 项里，不需要管理员权限。
 	srv.SetAutoStart(
 		func() (bool, string, bool) {
@@ -206,8 +219,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "端口 %s 已被占用，改用 %s\n", *addr, actual)
 	}
 	defer srv.Close()
+	if _, portStr, err := net.SplitHostPort(actual); err == nil {
+		if port, err := strconv.Atoi(portStr); err == nil {
+			mgr.SetControlPort(port)
+		}
+	}
 
-	url := "http://" + actual
+	url := "http://" + actual + "/?token=" + sessionToken
 	if assets.FS() == nil {
 		ui.Alert(appTitle, "前端资源未构建，界面将无法显示。\n请执行 ./build.sh ui 后重新构建。")
 	}

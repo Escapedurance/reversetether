@@ -47,6 +47,23 @@ func (d Device) Ready() bool { return d.State == "device" }
 // 通常是手机端 adbd 异常，需要关闭再打开 USB 调试来恢复。
 const StateNoSerial = "noserial"
 
+// rootMethod 表示设备上实际可用的 root 命令调用方式。
+//
+// 不同 root 方案和 ROM 差异很大：
+//   - adb root / eng ROM / LineageOS root debugging：shell 本身已是 uid=0，无需 su；
+//   - Magisk / KernelSU / APatch：su -c <cmd>；
+//   - SuperSU / 部分旧版 ROM / 模拟器：su 0 sh -c <cmd> 或 su root sh -c <cmd>。
+type rootMethod int
+
+const (
+	rootMethodUnknown rootMethod = iota
+	rootMethodNone
+	rootMethodDirect
+	rootMethodSuDashC
+	rootMethodSuZeroSh
+	rootMethodSuRootSh
+)
+
 // Client 是一个绑定了序列号的 adb 客户端。
 type Client struct {
 	path   string
@@ -56,6 +73,7 @@ type Client struct {
 	rootMu      sync.Mutex
 	rooted      bool
 	rootKnown   bool
+	rootMethod  rootMethod
 	rootChecked time.Time
 
 	// lastRestart 记录上次重启 adb 服务端的时间。
@@ -165,6 +183,9 @@ func (c *Client) Run(args ...string) (string, error) {
 // 设备在 USB 枚举过程中、或 adb 服务端异常时，命令可能长时间不返回。
 // 没有超时的话，界面刷新会被这些命令拖死。
 const adbTimeout = 15 * time.Second
+
+// installTimeout 是安装手机端 APK 的超时时间（36MB 安装包在 USB 2.0 上可能需要几十秒）。
+const installTimeout = 90 * time.Second
 
 // devicesTimeout 是枚举设备的超时时间。
 //
@@ -589,7 +610,24 @@ func (c *Client) RemoveReverse(port int) {
 //
 // 三条 settings 命令合并成一次 shell 调用：ADB 通道在部分机型上很脆弱，
 // 每条命令都是一次 USB 往返，命令一多就可能把连接压垮。
+func isSafeShellToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == '_' || c == ':' || c == '/') {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) SetGlobalProxy(host string, port int) error {
+	if !isSafeShellToken(host) || port < 1 || port > 65535 {
+		return fmt.Errorf("非法的代理参数: %q:%d", host, port)
+	}
 	value := fmt.Sprintf("%s:%d", host, port)
 	cmd := fmt.Sprintf(
 		"settings put global http_proxy %s; "+
@@ -657,7 +695,30 @@ func (c *Client) GlobalProxy() string {
 // 目标包名，不看退出码。
 func (c *Client) HasPackage(pkg string) bool {
 	out, _ := c.Shell("pm", "list", "packages", pkg)
-	return strings.Contains(out, "package:"+pkg)
+	if strings.Contains(out, "package:"+pkg) {
+		return true
+	}
+	// 部分机型或刚开机阶段 pm list packages 可能偶发空输出，用 pm path 兜底确认一次。
+	out2, _ := c.Shell("pm", "path", pkg)
+	return strings.Contains(out2, "package:")
+}
+
+// InstallAPK 将本地 APK 覆盖安装到设备。
+//
+// 使用较长超时，避免 30MB+ 安装包在 USB 2.0 或低速闪存机型上误判超时。
+func (c *Client) InstallAPK(localPath string) error {
+	args := []string{"install", "-r", "-t", localPath}
+	if c.serial != "" {
+		args = append([]string{"-s", c.serial}, args...)
+	}
+	out, err := runWithTimeout(c.path, args, installTimeout)
+	if err != nil {
+		return fmt.Errorf("安装手机端 App 失败: %s", strings.TrimSpace(out))
+	}
+	if strings.Contains(out, "Failure") {
+		return fmt.Errorf("安装手机端 App 失败: %s", strings.TrimSpace(out))
+	}
+	return nil
 }
 
 // LaunchTetherApp 拉起手机端隧道应用并自动开始连接。
@@ -761,19 +822,86 @@ func (c *Client) HasDefaultNetwork() bool {
 	return strings.Contains(out, "dev ")
 }
 
+// HasPhysicalNetwork 判断手机是否有物理网络（移动数据 / WiFi）在提供服务。
+//
+// 不能用 HasDefaultNetwork 代替：全隧道下 tun 自己也带默认路由，
+// ip route get 在飞行模式下照样返回 tun 设备，判断会假阳性。
+// 这里读 ConnectivityService 的"活动默认网络"，它只统计物理网络，VPN 不算。
+//
+// 这条判断在 root 模式下决定成败：Android 10 起 netd 的 ndc resolver 已被
+// 移除，root 路径没有任何合法手段给系统下发 DNS，手机的域名解析完全依赖
+// 物理网络提供的 DNS 服务器地址。没有物理网络 = 所有域名解析失败。
+func (c *Client) HasPhysicalNetwork() bool {
+	// 不用 `grep -m1`：部分老旧/精简 ROM 的 toolbox/toybox 不支持 `-m1`，
+	// 直接在 Go 侧解析更通用。
+	out, err := c.Shell("dumpsys", "connectivity")
+	if err != nil {
+		// 查不到就别拦：宁可让隧道起来再由使用侧暴露问题，
+		// 也不要因为一条 dumpsys 解析失败把功能整体挡住。
+		return true
+	}
+	return parsePhysicalNetwork(out)
+}
+
+// parsePhysicalNetwork 从 `dumpsys connectivity` 输出中判断是否存在物理网络。
+//
+// 兼容策略：
+//  1. Android 11+：存在 "Active default network: none" 时明确返回 false；
+//     存在 "Active default network: <netId>" 时返回 true。
+//  2. Android 8~10 / 定制 ROM：若没有 "Active default network" 字段，
+//     则检查 NetworkAgentInfo 中是否有非 VPN 的 CONNECTED 物理网络
+//     （WIFI / MOBILE / CELLULAR / ETHERNET）。
+//  3. 输出为空或无法识别格式时返回 true（宽容放行，不误杀可用设备）。
+func parsePhysicalNetwork(out string) bool {
+	if strings.TrimSpace(out) == "" {
+		return true
+	}
+
+	sawNetworkAgent := false
+	hasConnectedPhysical := false
+
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "Active default network:") {
+			val := strings.TrimSpace(strings.TrimPrefix(line, "Active default network:"))
+			return val != "" && !strings.EqualFold(val, "none") && !strings.EqualFold(val, "null")
+		}
+		if strings.Contains(line, "NetworkAgentInfo") {
+			sawNetworkAgent = true
+			if strings.Contains(line, "CONNECTED/CONNECTED") || strings.Contains(line, "state: CONNECTED") {
+				// 排除纯 VPN 网络（ni{[type: VPN...]} 或 type: VPN）
+				upper := strings.ToUpper(line)
+				if !strings.Contains(upper, "TYPE: VPN") && !strings.Contains(upper, "NI{VPN") {
+					hasConnectedPhysical = true
+				}
+			}
+		}
+	}
+
+	if sawNetworkAgent {
+		return hasConnectedPhysical
+	}
+	return true
+}
+
 // CanReachHostPort 检查设备的回环地址上某个端口是否可连。
 //
 // 用于确认 adb reverse 真的建立了 —— 命令返回成功不代表链路可用，
 // 设备重连后反转会自动失效，此时必须重建而不是让手机指向死端口。
 func (c *Client) CanReachHostPort(port int) bool {
-	// Android 自带 toybox 的 nc，用它做一次连接探测。
-	cmd := fmt.Sprintf("toybox nc -w 2 127.0.0.1 %d </dev/null 2>/dev/null; echo $?", port)
+	// 优先 toybox nc，部分旧机型或精简 ROM 只有 nc / busybox nc。
+	cmd := fmt.Sprintf(
+		"(toybox nc -w 2 127.0.0.1 %d </dev/null 2>/dev/null || "+
+			"nc -w 2 127.0.0.1 %d </dev/null 2>/dev/null || "+
+			"busybox nc -w 2 127.0.0.1 %d </dev/null 2>/dev/null); echo $?",
+		port, port, port)
 	out, err := c.Shell(cmd)
 	if err != nil {
 		return false
 	}
-	// nc 的退出码：0 = 连上，1 = 拒绝，其余为其他错误。
-	return strings.TrimSpace(out) == "0"
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	return last == "0"
 }
 
 // Prop 读取设备系统属性。
@@ -882,10 +1010,10 @@ func (c *Client) Props(names ...string) (map[string]string, error) {
 // propCacheTTL 是属性缓存的有效时长。
 const propCacheTTL = 5 * time.Minute
 
-// HasRoot 判断设备是否有 root。su 存在且能拿到 uid=0 才算。
+// HasRoot 判断设备是否有 root。支持 adb root 直接 uid=0、Magisk/KernelSU/APatch
+// 的 `su -c`、以及旧版 SuperSU/ROM 的 `su 0 sh -c` / `su root sh -c`。
 //
-// 结果会缓存一段时间：su 命令要起一次 adb shell，在没有 root 的设备上
-// 每次都失败会让周期性刷新变得很慢。root 状态本身极少变化。
+// 结果与可用的 root 调用方式都会缓存一段时间，避免周期性刷新时反复起 adb shell。
 func (c *Client) HasRoot() bool {
 	c.rootMu.Lock()
 	if time.Since(c.rootChecked) < rootCacheTTL && c.rootKnown {
@@ -895,23 +1023,82 @@ func (c *Client) HasRoot() bool {
 	}
 	c.rootMu.Unlock()
 
-	rooted := c.probeRoot()
+	method := c.probeRootMethod()
+	rooted := method != rootMethodNone
 
 	c.rootMu.Lock()
 	c.rooted = rooted
+	c.rootMethod = method
 	c.rootKnown = true
 	c.rootChecked = time.Now()
 	c.rootMu.Unlock()
 	return rooted
 }
 
-// probeRoot 实际执行一次 su 探测。
-func (c *Client) probeRoot() bool {
-	out, err := c.Shell("su", "-c", "id")
-	if err != nil {
-		return false
+// ClearRootCache 清空 root 探测缓存。
+//
+// 供用户刚在 Magisk/KernelSU 弹窗里给 shell 授予 root 权限后立刻重测。
+func (c *Client) ClearRootCache() {
+	c.rootMu.Lock()
+	c.rootKnown = false
+	c.rootMethod = rootMethodUnknown
+	c.rootChecked = time.Time{}
+	c.rootMu.Unlock()
+}
+
+// currentRootMethod 返回当前缓存的 root 调用方式；未知时现场探测一次。
+func (c *Client) currentRootMethod() rootMethod {
+	c.rootMu.Lock()
+	m := c.rootMethod
+	known := c.rootKnown && time.Since(c.rootChecked) < rootCacheTTL
+	c.rootMu.Unlock()
+	if known && m != rootMethodUnknown {
+		return m
 	}
-	return strings.Contains(out, "uid=0")
+	c.HasRoot()
+	c.rootMu.Lock()
+	m = c.rootMethod
+	c.rootMu.Unlock()
+	return m
+}
+
+// probeRootMethod 依次探测多种 root 获取方式，返回第一种拿到 uid=0 的策略。
+func (c *Client) probeRootMethod() rootMethod {
+	probes := []struct {
+		method rootMethod
+		args   []string
+	}{
+		// 1. adb root / eng ROM / LineageOS root debugging：shell 本身已是 uid=0。
+		{rootMethodDirect, []string{"id"}},
+		// 2. Magisk / KernelSU / APatch / 常见 su。
+		{rootMethodSuDashC, []string{"su", "-c", "id"}},
+		// 3. 部分旧版 SuperSU / 模拟器 / 定制 ROM。
+		{rootMethodSuZeroSh, []string{"su", "0", "sh", "-c", "id"}},
+		// 4. 少数只认用户名的 su 实现。
+		{rootMethodSuRootSh, []string{"su", "root", "sh", "-c", "id"}},
+	}
+	for _, p := range probes {
+		out, err := c.Shell(p.args...)
+		if err == nil && strings.Contains(out, "uid=0") {
+			return p.method
+		}
+	}
+	return rootMethodNone
+}
+
+// buildRootShellArgs 根据探测到的 root 策略构造 adb shell 参数。
+func buildRootShellArgs(method rootMethod, command string) []string {
+	switch method {
+	case rootMethodDirect:
+		return []string{"sh", "-c", command}
+	case rootMethodSuZeroSh:
+		return []string{"su", "0", "sh", "-c", command}
+	case rootMethodSuRootSh:
+		return []string{"su", "root", "sh", "-c", command}
+	default:
+		// 默认回落 su -c（兼容直接调用 RunRoot 的场景）。
+		return []string{"su", "-c", command}
+	}
 }
 
 // DeviceSnapshot 是一台设备的完整状态快照。
@@ -977,16 +1164,73 @@ func (c *Client) Chmod(remote string, mode string) error {
 	return nil
 }
 
-// RunRoot 以 root 身份在设备上执行命令。
+// RunRoot 以 root 身份在设备上执行命令，自动适配探测到的 su 方式。
 func (c *Client) RunRoot(command string) (string, error) {
-	out, err := c.Shell("su", "-c", command)
+	method := c.currentRootMethod()
+	if method == rootMethodNone {
+		return "", errors.New("设备未获取 root 权限")
+	}
+	out, err := c.Shell(buildRootShellArgs(method, command)...)
 	if err != nil {
 		return out, fmt.Errorf("root 命令执行失败: %s", strings.TrimSpace(out))
 	}
 	return out, nil
 }
 
-// KillRoot 按名字杀掉设备上以 root 运行的进程。
+// StartRootBackground 以 root 身份在设备后台启动常驻命令，脱离当前 adb shell。
+//
+// 显式关闭 stdin 并把 stdout/stderr 重定向到 logFile，避免 adb shell 阻塞等待子进程退出。
+func (c *Client) StartRootBackground(command, logFile string) (string, error) {
+	bg := fmt.Sprintf("nohup %s </dev/null >%s 2>&1 &", command, logFile)
+	return c.RunRoot(bg)
+}
+
+// RootProcessRunning 判断设备上指定名称的进程是否在运行。
+func (c *Client) RootProcessRunning(name string) bool {
+	if !isSafeShellToken(name) {
+		return false
+	}
+	if out, _ := c.Shell("pidof", name); strings.TrimSpace(out) != "" {
+		return true
+	}
+	// 部分设备 pidof 不显示 root 进程或不可用，用 root 侧 pidof/pgrep 兜底。
+	if out, err := c.RunRoot(fmt.Sprintf("pidof %s 2>/dev/null || pgrep -f %s 2>/dev/null", name, name)); err == nil {
+		return strings.TrimSpace(out) != ""
+	}
+	return false
+}
+
+// KillRoot 按名字优雅终止设备上以 root 运行的进程（先 SIGTERM 留出清理路由的时间，再兜底 SIGKILL）。
 func (c *Client) KillRoot(pattern string) {
-	_, _ = c.Shell("su", "-c", "pkill -f "+pattern)
+	if !isSafeShellToken(pattern) {
+		return
+	}
+	// 依次尝试 pkill、killall、pidof+kill，兼容缺少 pkill 的精简 Android ROM。
+	termCmd := fmt.Sprintf(
+		"pkill -TERM -f %s 2>/dev/null || killall -TERM %s 2>/dev/null || "+
+			"for p in $(pidof %s 2>/dev/null); do kill -TERM $p 2>/dev/null; done; true",
+		pattern, pattern, pattern)
+	_, _ = c.RunRoot(termCmd)
+}
+
+// CleanupRootRoutes 强制清理 root 模式可能残留的策略路由与 tun 网卡。
+//
+// 即使 rvtdev 曾被 SIGKILL 强杀或崩溃，也能把手机路由表彻底恢复原状，
+// 同时兼容新版（priority 500 / table 246）和旧版（priority 100 / table 100）规则。
+func (c *Client) CleanupRootRoutes(tunName string) {
+	if !isSafeShellToken(tunName) {
+		return
+	}
+	cmd := fmt.Sprintf(
+		"IP=/system/bin/ip; [ -x \"$IP\" ] || IP=ip; "+
+			"for pref_tbl in '500 246' '100 100'; do "+
+			"  set -- $pref_tbl; "+
+			"  while $IP rule del priority $1 lookup $2 2>/dev/null; do :; done; "+
+			"  while $IP -6 rule del priority $1 lookup $2 2>/dev/null; do :; done; "+
+			"  $IP route flush table $2 2>/dev/null; "+
+			"  $IP -6 route flush table $2 2>/dev/null; "+
+			"done; "+
+			"$IP link del %s 2>/dev/null; true",
+		tunName)
+	_, _ = c.RunRoot(cmd)
 }

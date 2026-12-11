@@ -8,29 +8,9 @@ interface Props {
   samples: RateSample[];
   uptimeSecs: number;
   running: boolean;
-  proxyAddr: string;
-  socksAddr: string;
-  phoneProxy: string;
 }
 
-function AddrItem({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="addr-item">
-      <span className="addr-item-label">{label}</span>
-      <span className="addr-item-value">{value || '—'}</span>
-    </div>
-  );
-}
-
-export function StatsPanel({
-  stats,
-  samples,
-  uptimeSecs,
-  running,
-  proxyAddr,
-  socksAddr,
-  phoneProxy,
-}: Props) {
+export function StatsPanel({ stats, samples, uptimeSecs, running }: Props) {
   const s = stats;
 
   // 未连接时铺九个 0 只会让人以为程序坏了，改成一句可执行的引导。
@@ -46,11 +26,6 @@ export function StatsPanel({
           <span className="empty-text">
             点击右上角「连接共享」后，手机的流量会在这里显示为上行 / 下行速率与累计字节数。
           </span>
-        </div>
-        <div className="addr-row">
-          <AddrItem label="电脑 HTTP 代理" value={proxyAddr} />
-          <AddrItem label="电脑 SOCKS5 代理" value={socksAddr} />
-          <AddrItem label="手机侧代理地址" value={phoneProxy} />
         </div>
       </section>
     );
@@ -95,12 +70,6 @@ export function StatsPanel({
           </span>
         </div>
         <div className="stat">
-          <span className="stat-label">TCP / SOCKS</span>
-          <span className="stat-value">
-            {s?.tcpConns ?? 0} / {s?.socksConns ?? 0}
-          </span>
-        </div>
-        <div className="stat">
           <span className="stat-label">TCP / UDP 活动</span>
           <span className="stat-value">
             {s?.tcpActive ?? 0} / {s?.udpActive ?? 0}
@@ -118,12 +87,6 @@ export function StatsPanel({
           </span>
         </div>
         <RateChart samples={samples} />
-      </div>
-
-      <div className="addr-row">
-        <AddrItem label="电脑 HTTP 代理" value={proxyAddr} />
-        <AddrItem label="电脑 SOCKS5 代理" value={socksAddr} />
-        <AddrItem label="手机侧代理地址" value={phoneProxy} />
       </div>
     </section>
   );

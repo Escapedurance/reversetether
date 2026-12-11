@@ -17,6 +17,7 @@ func systemDNS() string {
 	}
 	defer f.Close()
 
+	var candidates []net.IP
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -24,9 +25,11 @@ func systemDNS() string {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) >= 2 && net.ParseIP(fields[1]) != nil {
-			return fields[1]
+		if len(fields) >= 2 {
+			if ip := net.ParseIP(fields[1]); ip != nil {
+				candidates = append(candidates, ip)
+			}
 		}
 	}
-	return ""
+	return pickBestDNS(candidates)
 }

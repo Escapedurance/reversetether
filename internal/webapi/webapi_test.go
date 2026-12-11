@@ -102,7 +102,7 @@ func TestStopWithoutStart(t *testing.T) {
 func TestConfigEndpoint(t *testing.T) {
 	mgr, srv := newTestServer(t)
 
-	body := `{"mode":"tunnel","port":40000,"proxyPort":40002,"dns":"1.1.1.1","waitSec":15,"serial":"abc123"}`
+	body := `{"mode":"root","port":40000,"dns":"1.1.1.1","waitSec":15,"serial":"abc123"}`
 	resp, err := srv.Client().Post(srv.URL+"/api/config", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("请求失败: %v", err)
@@ -110,8 +110,8 @@ func TestConfigEndpoint(t *testing.T) {
 	defer resp.Body.Close()
 
 	cfg := mgr.Config()
-	if cfg.Mode != api.ModeTunnel {
-		t.Errorf("模式 = %q, 期望 tunnel", cfg.Mode)
+	if cfg.Mode != api.ModeRoot {
+		t.Errorf("模式 = %q, 期望 root", cfg.Mode)
 	}
 	if cfg.Port != 40000 {
 		t.Errorf("端口 = %d, 期望 40000", cfg.Port)
@@ -121,6 +121,31 @@ func TestConfigEndpoint(t *testing.T) {
 	}
 	if mgr.Serial() != "abc123" {
 		t.Errorf("序列号 = %q, 期望 abc123", mgr.Serial())
+	}
+}
+
+// TestConfigModeValidation 验证仅接受 apk / root 模式，拒绝已废弃的 proxy 或非法值。
+func TestConfigModeValidation(t *testing.T) {
+	mgr, srv := newTestServer(t)
+
+	body := `{"mode":"apk","port":40000,"dns":"1.1.1.1","waitSec":15}`
+	resp, err := srv.Client().Post(srv.URL+"/api/config", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	resp.Body.Close()
+	if got := mgr.Config().Mode; got != api.ModeAPK {
+		t.Errorf("模式 = %q, 期望 apk", got)
+	}
+
+	bad := `{"mode":"proxy","port":40000,"waitSec":15}`
+	resp2, err := srv.Client().Post(srv.URL+"/api/config", "application/json", strings.NewReader(bad))
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusBadRequest {
+		t.Errorf("非法模式的状态码 = %d, 期望 400", resp2.StatusCode)
 	}
 }
 

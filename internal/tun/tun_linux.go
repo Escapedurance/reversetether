@@ -31,13 +31,33 @@ type ifreq struct {
 	_     [22]byte
 }
 
-// Create 打开 /dev/net/tun 并创建一个 tun 设备。
+// 策略路由表号与优先级：
+// 使用独立的高位表号 246 和优先级 500，避开部分厂商 ROM 在 table 100 / pref 100
+// 上的私有规则，同时仍高于 Android netd 默认的 10000+ 路由规则。
+// 清理时会同时兼容清理旧版的 (100, 100)。
+const (
+	routePriority       = "500"
+	routeTable          = "246"
+	legacyRoutePriority = "100"
+	legacyRouteTable    = "100"
+)
+
+// Create 打开 /dev/net/tun（不存在时回退 /dev/tun）并创建一个 tun 设备。
 //
 // name 建议短一点（≤15 字节），内核接口名有长度限制。
 func Create(name string) (*Device, error) {
-	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR, 0)
+	var (
+		fd  int
+		err error
+	)
+	for _, devPath := range []string{"/dev/net/tun", "/dev/tun"} {
+		fd, err = unix.Open(devPath, unix.O_RDWR, 0)
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("打开 /dev/net/tun 失败（需要 root 权限）: %w", err)
+		return nil, fmt.Errorf("打开 tun 设备节点失败（需 root 且内核启用 CONFIG_TUN）: %w", err)
 	}
 
 	var req ifreq
@@ -63,53 +83,83 @@ func (d *Device) Close() error {
 	return unix.Close(d.FD)
 }
 
-// Configure 给 tun 设备配地址并拉起来，然后建立策略路由让手机流量全部走 tun。
+// Configure 给 tun 设备配地址并拉起来。
 //
-// 路由用独立的路由表 + ip rule 实现：
-//
-//	ip rule add priority 100 lookup 100
-//	ip route add default dev tun0 table 100
-//
-// 这样不动手机原本的默认路由，停止时删掉 rule 和 table 就能完全还原。
+// 使用 addr replace 保证幂等（残留网卡重启时不会因 File exists 失败）；
+// IPv6 在部分禁用 IPv6 的 ROM/飞行模式下可能失败，降级为仅 IPv4 而不中止整个启动。
 func (d *Device) Configure(ipv4, ipv6 string) error {
-	if err := d.run("addr", "add", ipv4, "dev", d.Name); err != nil {
-		return fmt.Errorf("配置 tun IPv4 地址失败: %w", err)
+	if err := d.run("addr", "replace", ipv4, "dev", d.Name); err != nil {
+		// 极老内核 ip 工具不支持 addr replace 时回退 addr add。
+		if err2 := d.run("addr", "add", ipv4, "dev", d.Name); err2 != nil {
+			return fmt.Errorf("配置 tun IPv4 地址失败: %w", err)
+		}
 	}
 	if ipv6 != "" {
-		if err := d.run("addr", "add", ipv6, "dev", d.Name); err != nil {
-			return fmt.Errorf("配置 tun IPv6 地址失败: %w", err)
+		if err := d.run("addr", "replace", ipv6, "dev", d.Name); err != nil {
+			_ = d.run("addr", "add", ipv6, "dev", d.Name)
 		}
 	}
 	if err := d.run("link", "set", d.Name, "up"); err != nil {
 		return fmt.Errorf("拉起 tun 设备失败: %w", err)
 	}
+	// 关闭反向路径过滤（strict rp_filter 在策略路由下会误丢 tun 回包）。
+	_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+d.Name+"/rp_filter", []byte("0\n"), 0644)
+	_ = os.WriteFile("/proc/sys/net/ipv4/conf/all/rp_filter", []byte("0\n"), 0644)
 	return nil
 }
 
 // SetupRoutes 建立策略路由，把所有流量导向 tun。
+//
+// 启动前先清理旧规则与路由表，保证即使上次进程被 SIGKILL 强杀也能幂等恢复，
+// 不会累加重复的 ip rule 或因 File exists 报错。
 func (d *Device) SetupRoutes() error {
-	if err := d.run("rule", "add", "priority", "100", "lookup", "100"); err != nil {
+	d.TeardownRoutes()
+
+	if err := d.run("route", "replace", "default", "dev", d.Name, "table", routeTable); err != nil {
+		if err2 := d.run("route", "add", "default", "dev", d.Name, "table", routeTable); err2 != nil {
+			return fmt.Errorf("添加默认路由失败: %w", err)
+		}
+	}
+	if err := d.run("rule", "add", "priority", routePriority, "lookup", routeTable); err != nil {
+		_ = d.run("route", "flush", "table", routeTable)
 		return fmt.Errorf("添加路由规则失败: %w", err)
 	}
-	if err := d.run("route", "add", "default", "dev", d.Name, "table", "100"); err != nil {
-		return fmt.Errorf("添加默认路由失败: %w", err)
-	}
-	if err := d.run("-6", "rule", "add", "priority", "100", "lookup", "100"); err != nil {
-		// IPv6 规则失败不影响 IPv4 通路，记一笔继续。
-		_ = err
-	}
-	if err := d.run("-6", "route", "add", "default", "dev", d.Name, "table", "100"); err != nil {
-		_ = err
+	if err := d.run("-6", "route", "replace", "default", "dev", d.Name, "table", routeTable); err == nil {
+		_ = d.run("-6", "rule", "add", "priority", routePriority, "lookup", routeTable)
 	}
 	return nil
 }
 
 // TeardownRoutes 撤销策略路由，恢复手机原本的路由表。
+//
+// 循环删除所有匹配的规则（清理历史重复残留），同时兼容旧版 (100, 100)。
 func (d *Device) TeardownRoutes() {
-	_ = d.run("rule", "del", "priority", "100", "lookup", "100")
-	_ = d.run("-6", "rule", "del", "priority", "100", "lookup", "100")
-	_ = d.run("route", "flush", "table", "100")
-	_ = d.run("-6", "route", "flush", "table", "100")
+	teardownTable(d.run, routePriority, routeTable)
+	teardownTable(d.run, legacyRoutePriority, legacyRouteTable)
+}
+
+// CleanupAll 无需打开 tun 设备即可强制清理残留策略路由与网卡。
+func CleanupAll(tunName string) {
+	d := &Device{Name: tunName}
+	d.TeardownRoutes()
+	if tunName != "" {
+		_ = d.run("link", "del", tunName)
+	}
+}
+
+func teardownTable(run func(...string) error, pref, table string) {
+	for i := 0; i < 8; i++ {
+		if err := run("rule", "del", "priority", pref, "lookup", table); err != nil {
+			break
+		}
+	}
+	for i := 0; i < 8; i++ {
+		if err := run("-6", "rule", "del", "priority", pref, "lookup", table); err != nil {
+			break
+		}
+	}
+	_ = run("route", "flush", "table", table)
+	_ = run("-6", "route", "flush", "table", table)
 }
 
 // run 执行一条 ip 命令。

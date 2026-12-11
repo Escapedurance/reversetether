@@ -8,7 +8,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,9 +40,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,10 +55,11 @@ import com.rvt.tether.TetherState
 import kotlinx.coroutines.delay
 
 /**
- * 主界面。
+ * 主界面（粘土拟态）。
  *
  * 信息层级：状态 → 速率 → 连接明细 → 日志。
  * 运行中最常看的是「通没通」和「快不快」，所以这两块占视觉重心。
+ * 块与块之间至少 24dp，因为外阴影会互相侵占。
  */
 @Composable
 fun TetherScreen(onToggle: () -> Unit) {
@@ -82,20 +84,20 @@ fun TetherScreen(onToggle: () -> Unit) {
             .background(
                 Brush.verticalGradient(
                     0f to Rvt.BgSoft,
-                    0.35f to Rvt.Bg,
-                    1f to Rvt.Bg,
+                    0.4f to Rvt.Bg,
+                    1f to Color(0xFFE3FBEF),
                 ),
             )
             .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 24.dp),
     ) {
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(24.dp))
         Header()
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(24.dp))
 
         StatusCard(running)
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(24.dp))
 
         ActionButton(
             running = running,
@@ -107,28 +109,23 @@ fun TetherScreen(onToggle: () -> Unit) {
         )
 
         TetherState.lastError?.let { msg ->
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(24.dp))
             ErrorCard(msg)
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(24.dp))
         RateSection(running)
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(24.dp))
         MetricsRow(running)
 
-        if (!running) {
-            Spacer(Modifier.height(20.dp))
-            GuideCard()
-        } else {
-            Spacer(Modifier.height(20.dp))
-            InfoCard()
-        }
+        Spacer(Modifier.height(24.dp))
+        if (!running) GuideCard() else InfoCard()
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(24.dp))
         LogSection(running)
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(48.dp))
     }
 }
 
@@ -137,31 +134,32 @@ private fun Header() {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(Rvt.AccentSoft, Rvt.Accent, Color(0xFF0B4BB3)),
-                    ),
+                .size(48.dp)
+                .clay(
+                    RoundedCornerShape(ClayRadius.Button),
+                    Brush.verticalGradient(listOf(Rvt.AccentSoft, Rvt.Pink)),
+                    shadowColor = Rvt.ShadowPink,
+                    elevation = 8.dp,
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            DoubleArrowMark(Modifier.size(19.dp))
+            DoubleArrowMark(Modifier.size(22.dp))
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 "反向网络共享",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold,
                 color = Rvt.Text,
-                letterSpacing = 0.2.sp,
+                letterSpacing = (-0.2).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 "USB 借用电脑网络 · 免 root",
-                fontSize = 10.5.sp,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
                 color = Rvt.Mute,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -172,18 +170,27 @@ private fun Header() {
 
 @Composable
 private fun StatusCard(running: Boolean) {
-    val shape = RoundedCornerShape(18.dp)
+    // 状态卡是页面的 hero 容器：48dp 超大圆角；运行中偏薄荷，未运行偏粉。
+    val shape = RoundedCornerShape(ClayRadius.Hero)
+    val fill = if (running) {
+        Brush.linearGradient(listOf(Color(0xFFF1FFF8), Rvt.Mint))
+    } else {
+        Brush.linearGradient(listOf(Color(0xFFFFF1F8), Color(0xFFF9CFE6)))
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(Brush.linearGradient(listOf(Rvt.Card2, Rvt.Card)))
-            .border(1.dp, Rvt.Line, shape)
-            .padding(18.dp),
+            .clay(
+                shape,
+                fill,
+                shadowColor = if (running) Rvt.Ok else Rvt.ShadowPink,
+                elevation = 14.dp,
+            )
+            .padding(28.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StatusRing(running, Modifier.size(76.dp))
-        Spacer(Modifier.width(16.dp))
+        StatusRing(running, Modifier.size(80.dp))
+        Spacer(Modifier.width(24.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 when {
@@ -191,13 +198,10 @@ private fun StatusCard(running: Boolean) {
                     TetherState.lastError != null -> "启动失败"
                     else -> "等待启动"
                 },
-                fontSize = 19.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = when {
-                    running -> Rvt.Text
-                    TetherState.lastError != null -> Rvt.Bad
-                    else -> Rvt.Text
-                },
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (!running && TetherState.lastError != null) Rvt.Bad else Rvt.Text,
             )
             Text(
                 if (running) {
@@ -208,10 +212,10 @@ private fun StatusCard(running: Boolean) {
                 } else {
                     "启动后保持 USB 连接即可上网"
                 },
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-                color = Rvt.Mute,
-                maxLines = 2,
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+                color = Rvt.Dim,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -238,13 +242,13 @@ private fun StatusRing(running: Boolean, modifier: Modifier = Modifier) {
     }
 
     Canvas(modifier) {
-        val stroke = 4.5.dp.toPx()
+        val stroke = 9.dp.toPx()
         val pad = stroke / 2 + 3.dp.toPx()
         val arcSize = Size(size.width - pad * 2, size.height - pad * 2)
         val topLeft = Offset(pad, pad)
 
         drawArc(
-            color = Color(0xFF2E3B4A),
+            color = Color.White.copy(alpha = 0.75f),
             startAngle = 0f,
             sweepAngle = 360f,
             useCenter = false,
@@ -255,18 +259,18 @@ private fun StatusRing(running: Boolean, modifier: Modifier = Modifier) {
 
         if (running) {
             drawArc(
-                color = Rvt.Accent,
-                startAngle = sweep,
-                sweepAngle = 100f,
+                color = Rvt.Lavender,
+                startAngle = sweep + 110f,
+                sweepAngle = 40f,
                 useCenter = false,
                 topLeft = topLeft,
                 size = arcSize,
                 style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
             drawArc(
-                color = Rvt.Accent.copy(alpha = 0.28f),
-                startAngle = sweep + 110f,
-                sweepAngle = 22f,
+                color = Rvt.AccentDeep,
+                startAngle = sweep,
+                sweepAngle = 100f,
                 useCenter = false,
                 topLeft = topLeft,
                 size = arcSize,
@@ -275,8 +279,8 @@ private fun StatusRing(running: Boolean, modifier: Modifier = Modifier) {
         }
 
         drawCircle(
-            color = if (running) Rvt.Ok else Rvt.Mute.copy(alpha = 0.55f),
-            radius = 4.5.dp.toPx(),
+            color = if (running) Rvt.Ok else Rvt.Mute.copy(alpha = 0.6f),
+            radius = 8.dp.toPx(),
             center = center,
         )
     }
@@ -284,42 +288,49 @@ private fun StatusRing(running: Boolean, modifier: Modifier = Modifier) {
 
 @Composable
 private fun ActionButton(running: Boolean, busy: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    val base = Modifier
-        .fillMaxWidth()
-        .clip(shape)
-        .clickable(enabled = !busy, onClick = onClick)
-    val deco = if (running) {
-        Modifier
-            .background(Rvt.Card2)
-            .border(1.dp, Rvt.Bad.copy(alpha = 0.55f), shape)
+    val shape = RoundedCornerShape(ClayRadius.Button)
+    val fill = if (running) {
+        Brush.verticalGradient(listOf(Color(0xFFFFD2D9), Color(0xFFFBB1BF)))
     } else {
-        Modifier.background(
-            Brush.horizontalGradient(listOf(Rvt.AccentSoft, Rvt.Accent)),
-        )
+        Brush.verticalGradient(listOf(Rvt.AccentSoft, Rvt.Pink))
     }
     val tint = when {
-        busy -> if (running) Rvt.Mute else Color.White.copy(alpha = 0.75f)
-        running -> Rvt.Bad
+        busy -> if (running) Rvt.Mute else Color.White.copy(alpha = 0.8f)
+        running -> Color(0xFFA52A52)
         else -> Color.White
     }
 
+    // 按下时横向拉宽 5%、纵向压扁 10%、下沉 8dp，带回弹还原。
     Box(
-        base.then(deco).padding(vertical = 15.dp),
+        Modifier
+            .fillMaxWidth()
+            .clayClickable(enabled = !busy, onClick = onClick)
+            .clay(
+                shape,
+                fill,
+                shadowColor = if (running) Rvt.Bad else Rvt.ShadowPink,
+                elevation = if (busy) 3.dp else 10.dp,
+            )
+            .padding(vertical = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PowerMark(tint, Modifier.size(17.dp))
-            Spacer(Modifier.width(9.dp))
+            PowerMark(tint, Modifier.size(20.dp))
+            Spacer(Modifier.width(12.dp))
             Text(
                 when {
                     busy -> "正在启动…"
                     running -> "断开连接"
                     else -> "启动隧道"
                 },
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
                 color = tint,
+                style = if (running || busy) {
+                    TextStyle.Default
+                } else {
+                    TextStyle(shadow = Shadow(Rvt.AccentDeep.copy(alpha = 0.6f), Offset(0f, 2f), 4f))
+                },
             )
         }
     }
@@ -354,11 +365,14 @@ private fun RateSection(running: Boolean) {
         }
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        // 下行用薄荷、上行用薰衣草：靠色相区分，不靠明度。
         RateCard(
             label = "下行",
             arrow = "↓",
             tint = Rvt.Down,
+            fill = Brush.linearGradient(listOf(Color(0xFFF1FFF8), Rvt.Mint)),
+            shadowColor = Rvt.Ok,
             speed = speedParts(down),
             total = "累计 ${TetherState.human(TetherState.bytesDown)}",
             modifier = Modifier.weight(1f),
@@ -367,6 +381,8 @@ private fun RateSection(running: Boolean) {
             label = "上行",
             arrow = "↑",
             tint = Rvt.Up,
+            fill = Brush.linearGradient(listOf(Color(0xFFF6F2FF), Rvt.Lavender)),
+            shadowColor = Rvt.Up,
             speed = speedParts(up),
             total = "累计 ${TetherState.human(TetherState.bytesUp)}",
             modifier = Modifier.weight(1f),
@@ -379,49 +395,50 @@ private fun RateCard(
     label: String,
     arrow: String,
     tint: Color,
+    fill: Brush,
+    shadowColor: Color,
     speed: Pair<String, String>,
     total: String,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(15.dp)
+    val shape = RoundedCornerShape(ClayRadius.Card)
     Column(
         modifier = modifier
-            .clip(shape)
-            .background(Rvt.Card)
-            .border(1.dp, Rvt.LineSoft, shape)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .clay(shape, fill, shadowColor = shadowColor, elevation = 10.dp)
+            .padding(horizontal = 20.dp, vertical = 20.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(arrow, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = tint)
-            Spacer(Modifier.width(5.dp))
-            Text(label, fontSize = 10.5.sp, color = Rvt.Mute, maxLines = 1)
+            Text(arrow, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = tint)
+            Spacer(Modifier.width(6.dp))
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Rvt.Dim, maxLines = 1)
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 speed.first,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.ExtraBold,
                 color = Rvt.Text,
                 maxLines = 1,
             )
-            Spacer(Modifier.width(3.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 speed.second,
-                fontSize = 9.5.sp,
-                color = Rvt.Mute,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Rvt.Dim,
                 maxLines = 1,
-                modifier = Modifier.padding(bottom = 2.dp),
+                modifier = Modifier.padding(bottom = 3.dp),
             )
         }
-        Spacer(Modifier.height(2.dp))
-        Text(total, fontSize = 10.sp, color = Rvt.Mute, maxLines = 1)
+        Spacer(Modifier.height(4.dp))
+        Text(total, fontSize = 12.sp, color = Rvt.Dim, maxLines = 1)
     }
 }
 
 @Composable
 private fun MetricsRow(running: Boolean) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         MetricCell(
             label = "TCP",
             value = if (running) TetherState.tcpActive.toString() else "—",
@@ -436,6 +453,11 @@ private fun MetricsRow(running: Boolean) {
             label = "失败",
             value = if (running) TetherState.failures.toString() else "—",
             valueColor = if (running && TetherState.failures > 0) Rvt.Warn else Rvt.Text,
+            fill = if (running && TetherState.failures > 0) {
+                Brush.linearGradient(listOf(Color(0xFFFFF6CF), Rvt.Lemon))
+            } else {
+                Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFFFF0C9)))
+            },
             modifier = Modifier.weight(1f),
         )
     }
@@ -447,44 +469,46 @@ private fun MetricCell(
     value: String,
     modifier: Modifier = Modifier,
     valueColor: Color = Rvt.Text,
+    fill: Brush = Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFFFF0C9))),
 ) {
-    val shape = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(ClayRadius.Button)
     Column(
         modifier = modifier
-            .clip(shape)
-            .background(Rvt.Card)
-            .border(1.dp, Rvt.LineSoft, shape)
-            .padding(vertical = 11.dp, horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .clay(shape, fill, elevation = 8.dp)
+            .padding(vertical = 16.dp, horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(value, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = valueColor)
-        Text(label, fontSize = 10.5.sp, color = Rvt.Mute)
+        Text(value, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = valueColor, maxLines = 1)
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Rvt.Dim, letterSpacing = 0.5.sp)
     }
 }
 
 @Composable
 private fun ErrorCard(message: String) {
-    val shape = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(ClayRadius.Card)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(Rvt.Bad.copy(alpha = 0.08f))
-            .border(1.dp, Rvt.Bad.copy(alpha = 0.35f), shape)
-            .padding(horizontal = 13.dp, vertical = 11.dp),
+            .clay(
+                shape,
+                Brush.linearGradient(listOf(Color(0xFFFFE3E8), Color(0xFFFFC7D2))),
+                shadowColor = Rvt.Bad,
+                elevation = 8.dp,
+            )
+            .padding(horizontal = 24.dp, vertical = 20.dp),
     ) {
         Box(
             Modifier
-                .padding(top = 5.dp)
-                .size(6.dp)
+                .padding(top = 7.dp)
+                .size(10.dp)
                 .clip(RoundedCornerShape(50))
                 .background(Rvt.Bad),
         )
-        Spacer(Modifier.width(9.dp))
+        Spacer(Modifier.width(12.dp))
         Text(
             message,
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
             color = Rvt.Bad,
         )
     }
@@ -492,68 +516,65 @@ private fun ErrorCard(message: String) {
 
 @Composable
 private fun GuideCard() {
-    val shape = RoundedCornerShape(15.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Rvt.Card.copy(alpha = 0.6f))
-            .border(1.dp, Rvt.LineSoft, shape)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+    InfoPanel(
+        title = "使用步骤",
+        fill = Brush.linearGradient(listOf(Color(0xFFFFFBEA), Color(0xFFFDE4A8))),
     ) {
-        Text(
-            "使用步骤",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            color = Rvt.Mute,
-            letterSpacing = 0.6.sp,
-        )
-        GuideStep("1", "USB 连接手机和电脑")
-        GuideStep("2", "在电脑上启动桌面端并开启中继")
-        GuideStep("3", "回到这里点「启动隧道」")
+        GuideStep("1", "USB 连接手机和电脑", Rvt.Pink)
+        GuideStep("2", "在电脑上启动桌面端并开启中继", Rvt.Lavender)
+        GuideStep("3", "回到这里点「启动隧道」", Rvt.Mint)
     }
 }
 
 @Composable
-private fun GuideStep(index: String, text: String) {
+private fun GuideStep(index: String, text: String, bubble: Color) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(17.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Rvt.Accent.copy(alpha = 0.14f)),
+                .size(28.dp)
+                .clay(
+                    RoundedCornerShape(50),
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.7f), bubble)),
+                    elevation = 4.dp,
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            Text(index, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Rvt.AccentSoft)
+            Text(index, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Rvt.Text)
         }
-        Spacer(Modifier.width(9.dp))
-        Text(text, fontSize = 12.sp, lineHeight = 17.sp, color = Rvt.Dim)
+        Spacer(Modifier.width(16.dp))
+        Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = Rvt.Dim)
     }
 }
 
 @Composable
 private fun InfoCard() {
-    val shape = RoundedCornerShape(15.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Rvt.Card.copy(alpha = 0.6f))
-            .border(1.dp, Rvt.LineSoft, shape)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+    InfoPanel(
+        title = "连接信息",
+        fill = Brush.linearGradient(listOf(Color(0xFFF6F2FF), Color(0xFFE2D9FD))),
     ) {
-        Text(
-            "连接信息",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            color = Rvt.Mute,
-            letterSpacing = 0.6.sp,
-        )
         InfoRow("中继", TetherState.relay.ifBlank { "—" })
         InfoRow("隧道", "${TetherService.TUN_IPV4}/24")
         InfoRow("MTU", TetherService.MTU.toString())
+    }
+}
+
+@Composable
+private fun InfoPanel(title: String, fill: Brush, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(ClayRadius.Card)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clay(shape, fill, elevation = 10.dp)
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            title,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF8A4A2D),
+        )
+        content()
     }
 }
 
@@ -562,13 +583,14 @@ private fun InfoRow(label: String, value: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             label,
-            fontSize = 11.5.sp,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
             color = Rvt.Mute,
-            modifier = Modifier.width(52.dp),
+            modifier = Modifier.width(56.dp),
         )
         Text(
             value,
-            fontSize = 11.5.sp,
+            fontSize = 13.sp,
             color = Rvt.Dim,
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
@@ -582,18 +604,18 @@ private fun InfoRow(label: String, value: String) {
 private fun LogSection(running: Boolean) {
     var open by remember { mutableStateOf(false) }
     val logs = TetherState.logs
-    val shape = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(ClayRadius.Button)
 
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(ClayRadius.Input))
                 .clickable { open = !open }
-                .padding(vertical = 8.dp),
+                .padding(vertical = 12.dp, horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("运行日志", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Rvt.Dim)
+            Text("运行日志", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Rvt.Dim)
             Spacer(Modifier.weight(1f))
             Text(
                 when {
@@ -602,28 +624,28 @@ private fun LogSection(running: Boolean) {
                     open -> "收起"
                     else -> "展开"
                 },
-                fontSize = 11.sp,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
                 color = Rvt.Mute,
             )
         }
 
         if (open) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
+            // 凹陷的日志区：内阴影方向与凸起体块相反。
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(shape)
-                    .background(Color(0xFF090D12))
-                    .border(1.dp, Rvt.LineSoft, shape),
+                    .claySunk(shape),
             ) {
                 Text(
                     text = logs.ifBlank { "暂无日志输出" },
                     modifier = Modifier
                         .heightIn(max = 240.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
-                    fontSize = 10.5.sp,
-                    lineHeight = 15.sp,
+                        .padding(20.dp),
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
                     fontFamily = FontFamily.Monospace,
                     color = if (logs.isBlank()) Rvt.Mute else Rvt.Dim,
                 )
@@ -639,7 +661,7 @@ private fun DoubleArrowMark(modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val sw = 1.6.dp.toPx()
+        val sw = 2.2.dp.toPx()
         val head = w * 0.23f
         arrow(Offset(w * 0.31f, h * 0.2f), Offset(w * 0.31f, h * 0.8f), head, Color.White, sw)
         arrow(Offset(w * 0.69f, h * 0.8f), Offset(w * 0.69f, h * 0.2f), head, Color.White, sw)
@@ -669,7 +691,7 @@ private fun PowerMark(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val sw = 1.9.dp.toPx()
+        val sw = 2.4.dp.toPx()
         val pad = sw / 2 + 1.dp.toPx()
         drawArc(
             color = color,

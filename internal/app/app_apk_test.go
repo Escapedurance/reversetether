@@ -78,7 +78,7 @@ func TestStartAPKSuccess(t *testing.T) {
 	port := freePorts(t, 1)
 
 	if err := m.Start(api.StartRequest{
-		Mode: api.ModeTunnel, Port: port, Serial: "fake-1", DNS: "10.1.2.3",
+		Mode: api.ModeAPK, Port: port, Serial: "fake-1", DNS: "10.1.2.3",
 	}); err != nil {
 		t.Fatalf("启动失败: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestStartAPKClearsLeftoverProxy(t *testing.T) {
 	m := managerWith(f)
 
 	if err := m.Start(api.StartRequest{
-		Mode: api.ModeTunnel, Port: freePorts(t, 1), Serial: "fake-1", DNS: "10.1.2.3",
+		Mode: api.ModeAPK, Port: freePorts(t, 1), Serial: "fake-1", DNS: "10.1.2.3",
 	}); err != nil {
 		t.Fatalf("启动失败: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestStartAPKStopsResidualApp(t *testing.T) {
 	m := managerWith(f)
 
 	if err := m.Start(api.StartRequest{
-		Mode: api.ModeTunnel, Port: freePorts(t, 1), Serial: "fake-1", DNS: "10.1.2.3",
+		Mode: api.ModeAPK, Port: freePorts(t, 1), Serial: "fake-1", DNS: "10.1.2.3",
 	}); err != nil {
 		t.Fatalf("启动失败: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestStartAPKPortBusy(t *testing.T) {
 	f := apkDevice()
 	m := managerWith(f)
 
-	err = m.Start(api.StartRequest{Mode: api.ModeTunnel, Port: port, Serial: "fake-1"})
+	err = m.Start(api.StartRequest{Mode: api.ModeAPK, Port: port, Serial: "fake-1"})
 	if err == nil {
 		t.Fatal("端口被占用时应当报错")
 	}
@@ -233,7 +233,7 @@ func TestStartAPKReverseFails(t *testing.T) {
 	m := managerWith(f)
 	port := freePorts(t, 1)
 
-	err := m.Start(api.StartRequest{Mode: api.ModeTunnel, Port: port, Serial: "fake-1"})
+	err := m.Start(api.StartRequest{Mode: api.ModeAPK, Port: port, Serial: "fake-1"})
 	if err == nil {
 		t.Fatal("建端口反转失败时应当报错")
 	}
@@ -257,7 +257,7 @@ func TestStartAPKLaunchFails(t *testing.T) {
 	m := managerWith(f)
 	port := freePorts(t, 1)
 
-	err := m.Start(api.StartRequest{Mode: api.ModeTunnel, Port: port, Serial: "fake-1"})
+	err := m.Start(api.StartRequest{Mode: api.ModeAPK, Port: port, Serial: "fake-1"})
 	if err == nil {
 		t.Fatal("拉起 App 失败时应当报错")
 	}
@@ -287,7 +287,7 @@ func TestStartAPKAppNotRunningStillStarts(t *testing.T) {
 	port := freePorts(t, 1)
 
 	if err := m.Start(api.StartRequest{
-		Mode: api.ModeTunnel, Port: port, Serial: "fake-1", DNS: "10.1.2.3",
+		Mode: api.ModeAPK, Port: port, Serial: "fake-1", DNS: "10.1.2.3",
 	}); err != nil {
 		t.Fatalf("App 没起来也不该让启动失败: %v", err)
 	}

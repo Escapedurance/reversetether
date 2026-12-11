@@ -116,3 +116,69 @@ func TestParseDevicesNoSerial(t *testing.T) {
 		t.Errorf("状态 = %q，期望 %q", list[0].State, StateNoSerial)
 	}
 }
+
+func TestParsePhysicalNetwork(t *testing.T) {
+	cases := []struct {
+		name string
+		out  string
+		want bool
+	}{
+		{
+			name: "Android 13 飞行模式仅 VPN",
+			out: "NetworkFactories for:\n" +
+				"Active default network: none\n" +
+				"Current Networks:\n" +
+				"  NetworkAgentInfo{network{152} ni{VPN CONNECTED}}",
+			want: false,
+		},
+		{
+			name: "Android 13 有 WiFi 物理网络",
+			out: "Active default network: 104\n" +
+				"Current Networks:\n" +
+				"  NetworkAgentInfo{network{104} ni{WIFI CONNECTED}}",
+			want: true,
+		},
+		{
+			name: "Android 9 无 Active default network 行但有移动数据",
+			out: "Current Networks:\n" +
+				"  NetworkAgentInfo{ ni{[type: MOBILE[LTE], state: CONNECTED/CONNECTED]} }\n" +
+				"  NetworkAgentInfo{ ni{[type: VPN[], state: CONNECTED/CONNECTED]} }",
+			want: true,
+		},
+		{
+			name: "Android 9 无 Active default network 行且仅 VPN",
+			out: "Current Networks:\n" +
+				"  NetworkAgentInfo{ ni{[type: VPN[], state: CONNECTED/CONNECTED]} }",
+			want: false,
+		},
+		{
+			name: "空输出宽容放行",
+			out:  "",
+			want: true,
+		},
+	}
+	for _, c := range cases {
+		if got := parsePhysicalNetwork(c.out); got != c.want {
+			t.Errorf("%s: parsePhysicalNetwork() = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestBuildRootShellArgs(t *testing.T) {
+	cases := []struct {
+		method rootMethod
+		want0  string
+		want1  string
+	}{
+		{rootMethodDirect, "sh", "-c"},
+		{rootMethodSuDashC, "su", "-c"},
+		{rootMethodSuZeroSh, "su", "0"},
+		{rootMethodSuRootSh, "su", "root"},
+	}
+	for _, c := range cases {
+		args := buildRootShellArgs(c.method, "id")
+		if len(args) < 3 || args[0] != c.want0 || args[1] != c.want1 || args[len(args)-1] != "id" {
+			t.Errorf("method %v -> %v", c.method, args)
+		}
+	}
+}

@@ -12,6 +12,31 @@ import type {
 // 具体端口由后端决定，不在前端硬编码。
 export const API_BASE = '/api';
 
+const TOKEN_STORAGE_KEY = 'rvt_session_token';
+
+function initAuthToken(): string {
+  try {
+    const url = new URL(window.location.href);
+    const fromQuery = url.searchParams.get('token');
+    if (fromQuery) {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, fromQuery);
+      url.searchParams.delete('token');
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+      return fromQuery;
+    }
+    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+const sessionToken = initAuthToken();
+
+/** 返回当前会话令牌（由后端启动时注入，供 fetch 与 SSE 鉴权使用）。 */
+export function getAuthToken(): string {
+  return sessionToken;
+}
+
 export class ApiError extends Error {
   constructor(message: string) {
     super(message);
@@ -21,16 +46,32 @@ export class ApiError extends Error {
 
 async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (sessionToken) {
+    headers['X-RVT-Token'] = sessionToken;
+  }
   try {
     res = await fetch(`${API_BASE}${path}`, {
-      headers: { 'Content-Type': 'application/json' },
       ...init,
+      headers: {
+        ...headers,
+        ...(init?.headers as Record<string, string> | undefined),
+      },
     });
   } catch (err) {
     throw new ApiError(`无法连接本地服务（${err instanceof Error ? err.message : '网络错误'}）`);
   }
   if (!res.ok) {
-    throw new ApiError(`服务返回 HTTP ${res.status}`);
+    let msg = `服务返回 HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as Partial<ApiResponse>;
+      if (body && typeof body.error === 'string' && body.error.trim()) {
+        msg = body.error;
+      }
+    } catch {
+      // 非 JSON 错误响应保留状态码提示
+    }
+    throw new ApiError(msg);
   }
   try {
     return (await res.json()) as T;

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Escapedurance/reversetether/internal/adb"
 	"github.com/Escapedurance/reversetether/internal/api"
@@ -23,9 +22,18 @@ type fakeDevice struct {
 	serial  string
 	devices []adb.Device
 
-	root       bool
-	hasPackage bool
-	apkRunning bool
+	root            bool
+	hasPackage      bool
+	apkRunning      bool
+	rootProcRunning bool
+	rootStartErr    error
+	rootDieOnStart  bool
+	rootLogOut      string
+	installAPKErr   error
+
+	// noPhysicalNet 模拟飞行模式且没有 WiFi：手机侧没有任何物理网络，
+	// 拿不到运营商/路由器下发的 DNS 服务器地址。
+	noPhysicalNet bool
 
 	proxy string
 
@@ -169,6 +177,9 @@ func (f *fakeDevice) Shell(args ...string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("Shell")
+	if len(args) > 0 && args[0] == "tail" && f.rootLogOut != "" {
+		return f.rootLogOut, nil
+	}
 	return "", nil
 }
 
@@ -190,6 +201,37 @@ func (f *fakeDevice) HasRoot() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.root
+}
+
+func (f *fakeDevice) ClearRootCache() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("ClearRootCache")
+}
+
+func (f *fakeDevice) StartRootBackground(command, logFile string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("StartRootBackground")
+	if f.rootStartErr != nil {
+		return "su: permission denied", f.rootStartErr
+	}
+	if !f.rootDieOnStart {
+		f.rootProcRunning = true
+	}
+	return "", nil
+}
+
+func (f *fakeDevice) RootProcessRunning(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rootProcRunning
+}
+
+func (f *fakeDevice) CleanupRootRoutes(tunName string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("CleanupRootRoutes")
 }
 
 func (f *fakeDevice) Prop(name string) string {
@@ -265,6 +307,17 @@ func (f *fakeDevice) HasPackage(pkg string) bool {
 	return f.hasPackage
 }
 
+func (f *fakeDevice) InstallAPK(localPath string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("InstallAPK")
+	if f.installAPKErr != nil {
+		return f.installAPKErr
+	}
+	f.hasPackage = true
+	return nil
+}
+
 func (f *fakeDevice) LaunchTetherApp(pkg string, port int, dns string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -318,6 +371,12 @@ func (f *fakeDevice) HasDefaultNetwork() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return true
+}
+
+func (f *fakeDevice) HasPhysicalNetwork() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.noPhysicalNet
 }
 
 func (f *fakeDevice) CanReachHostPort(port int) bool {
@@ -374,26 +433,26 @@ func freePorts(t *testing.T, n int) int {
 }
 
 func TestNormalizeStartRequest(t *testing.T) {
-	// 端口留 0 要落到默认值。
-	cfg := normalizeStartRequest(api.StartRequest{Mode: api.ModeProxy})
+	// 端口留 0 要落到默认值，模式留空默认为 apk。
+	cfg := normalizeStartRequest(api.StartRequest{})
+	if cfg.Mode != api.ModeAPK {
+		t.Errorf("Mode = %q，期望默认 apk", cfg.Mode)
+	}
 	if cfg.Port != DefaultTunnelPort {
 		t.Errorf("Port = %d，期望默认值 %d", cfg.Port, DefaultTunnelPort)
 	}
-	if cfg.Proxy != DefaultProxyPort {
-		t.Errorf("Proxy = %d，期望默认值 %d", cfg.Proxy, DefaultProxyPort)
-	}
 
 	// 负的等待时间要夹到 0：直接拿去 sleep 会 panic。
-	cfg = normalizeStartRequest(api.StartRequest{Mode: api.ModeProxy, WaitSec: -5})
+	cfg = normalizeStartRequest(api.StartRequest{Mode: api.ModeAPK, WaitSec: -5})
 	if cfg.WaitSec != 0 {
 		t.Errorf("WaitSec = %d，期望被夹到 0", cfg.WaitSec)
 	}
 
 	// 显式指定时不能被默认值覆盖。
 	cfg = normalizeStartRequest(api.StartRequest{
-		Mode: api.ModeTunnel, Port: 45678, Proxy: 45690, WaitSec: 12, Serial: "abc",
+		Mode: api.ModeRoot, Port: 45678, WaitSec: 12, Serial: "abc",
 	})
-	if cfg.Port != 45678 || cfg.Proxy != 45690 || cfg.WaitSec != 12 || cfg.Serial != "abc" {
+	if cfg.Mode != api.ModeRoot || cfg.Port != 45678 || cfg.WaitSec != 12 || cfg.Serial != "abc" {
 		t.Errorf("显式配置被改写: %+v", cfg)
 	}
 }
@@ -421,7 +480,7 @@ func TestStartRejectsUnknownMode(t *testing.T) {
 func TestStartRejectsWhenAlreadyRunning(t *testing.T) {
 	m := New()
 	m.running = true
-	if err := m.Start(api.StartRequest{Mode: api.ModeProxy}); err == nil ||
+	if err := m.Start(api.StartRequest{Mode: api.ModeAPK}); err == nil ||
 		!strings.Contains(err.Error(), "已经在运行") {
 		t.Fatalf("期望「已经在运行」错误，得到 %v", err)
 	}
@@ -430,7 +489,7 @@ func TestStartRejectsWhenAlreadyRunning(t *testing.T) {
 func TestStartRejectsConcurrentStart(t *testing.T) {
 	m := New()
 	m.starting = true
-	if err := m.Start(api.StartRequest{Mode: api.ModeProxy}); err == nil ||
+	if err := m.Start(api.StartRequest{Mode: api.ModeAPK}); err == nil ||
 		!strings.Contains(err.Error(), "正在启动") {
 		t.Fatalf("期望「正在启动」错误，得到 %v", err)
 	}
@@ -441,94 +500,12 @@ func TestStartPropagatesDeviceOpenError(t *testing.T) {
 	f.openErr = errors.New("找不到 adb")
 	m := managerWith(f)
 
-	if err := m.Start(api.StartRequest{Mode: api.ModeProxy}); err == nil ||
+	if err := m.Start(api.StartRequest{Mode: api.ModeAPK}); err == nil ||
 		!strings.Contains(err.Error(), "找不到 adb") {
 		t.Fatalf("期望透传设备打开错误，得到 %v", err)
 	}
 	if m.Running() {
 		t.Error("设备打不开时不应进入运行状态")
-	}
-}
-
-func TestStartProxyThenStop(t *testing.T) {
-	// 强制直连，避免测试机上的代理探测引入网络依赖。
-	t.Setenv("RVT_NO_UPSTREAM", "1")
-
-	f := newFakeDevice()
-	m := managerWith(f)
-	port := freePorts(t, 2)
-
-	if err := m.Start(api.StartRequest{
-		Mode:    api.ModeProxy,
-		Port:    port + 100, // 代理模式不监听它，只要是个合法值
-		Proxy:   port,
-		WaitSec: 1,
-		Serial:  "fake-1",
-	}); err != nil {
-		t.Fatalf("启动失败: %v", err)
-	}
-	if !m.Running() {
-		t.Fatal("启动成功后 Running 应当为 true")
-	}
-
-	// 两个端口都要挂上端口反转，且系统代理要指向 HTTP 端口。
-	if !f.HasReverse(port) || !f.HasReverse(port+1) {
-		t.Errorf("端口反转不全: port=%v socks=%v", f.HasReverse(port), f.HasReverse(port+1))
-	}
-	want := fmt.Sprintf("127.0.0.1:%d", port)
-	if got := f.GlobalProxy(); got != want {
-		t.Errorf("系统代理 = %q，期望 %q", got, want)
-	}
-
-	m.mu.Lock()
-	gotPort := m.cfg.Port
-	m.mu.Unlock()
-	if gotPort != port+100 {
-		t.Errorf("会话配置端口 = %d，期望 %d", gotPort, port+100)
-	}
-
-	if err := m.Stop(); err != nil {
-		t.Fatalf("停止失败: %v", err)
-	}
-	if m.Running() {
-		t.Error("停止后 Running 应当为 false")
-	}
-	if got := f.GlobalProxy(); got != "" {
-		t.Errorf("停止后系统代理应当被清除，实际 %q", got)
-	}
-	if f.HasReverse(port) || f.HasReverse(port+1) {
-		t.Error("停止后端口反转应当被拆除，仍有残留")
-	}
-
-	// 重复停止必须幂等：界面「断开」按钮连点两下很常见。
-	if err := m.Stop(); err != nil {
-		t.Fatalf("重复停止应当无错误，得到 %v", err)
-	}
-}
-
-func TestStartProxyRollsBackWhenProxyFails(t *testing.T) {
-	t.Setenv("RVT_NO_UPSTREAM", "1")
-
-	f := newFakeDevice()
-	f.setProxyFail = true
-	m := managerWith(f)
-	port := freePorts(t, 2)
-
-	err := m.Start(api.StartRequest{Mode: api.ModeProxy, Port: port + 100, Proxy: port})
-	if err == nil {
-		t.Fatal("写系统代理失败时启动应当报错")
-	}
-	if m.Running() {
-		t.Error("启动失败后不应处于运行状态")
-	}
-	// 失败路径必须把已经建好的端口反转拆干净，
-	// 否则手机侧会留下指向死端口的转发。
-	if f.HasReverse(port) || f.HasReverse(port+1) {
-		t.Error("回滚未拆除端口反转")
-	}
-	// 端口必须释放，否则用户重试会撞上「端口被占用」。
-	if err := freePortsAt(port, 2); err != nil {
-		t.Errorf("失败后端口未释放: %v", err)
 	}
 }
 
@@ -548,28 +525,6 @@ func freePortsAt(base, n int) error {
 		held = append(held, l)
 	}
 	return nil
-}
-
-func TestStartTunnelWithoutRootAndAPK(t *testing.T) {
-	f := newFakeDevice()
-	f.root = false
-	f.hasPackage = false
-	m := managerWith(f)
-
-	err := m.Start(api.StartRequest{Mode: api.ModeTunnel, Port: freePorts(t, 1), Serial: "fake-1"})
-	if err == nil {
-		t.Fatal("既没 root 也没装 App 时应当报错")
-	}
-	if !strings.Contains(err.Error(), "既没有 root") {
-		t.Errorf("错误信息没有说明原因: %v", err)
-	}
-	if m.Running() {
-		t.Error("失败后不应处于运行状态")
-	}
-	// 这条路径必须在建端口反转之前就退出，否则会留下残留。
-	if f.hasCall("Reverse:0") {
-		t.Error("不该在判定失败后还去建端口反转")
-	}
 }
 
 func TestStopTunnelAppClosesResidual(t *testing.T) {
@@ -593,53 +548,5 @@ func TestStopTunnelAppClosesResidual(t *testing.T) {
 	}
 	if f2.hasCall("ForceStopPackage") {
 		t.Error("没有残留时不该调用 force-stop")
-	}
-}
-
-func TestWaitReverseReadyTimeout(t *testing.T) {
-	f := newFakeDevice()
-	f.canReach = false
-
-	err := waitReverseReady(f, 45678, 100*time.Millisecond)
-	if err == nil {
-		t.Fatal("设备连不上时应当超时报错")
-	}
-	if !strings.Contains(err.Error(), "无法连接") {
-		t.Errorf("错误信息缺少定位线索: %v", err)
-	}
-}
-
-func TestWaitReverseReadyImmediate(t *testing.T) {
-	if err := waitReverseReady(newFakeDevice(), 45678, time.Second); err != nil {
-		t.Fatalf("可达时应当立即返回，得到 %v", err)
-	}
-}
-
-func TestSetProxyWithRetryReportsMismatch(t *testing.T) {
-	f := newFakeDevice()
-	f.setProxyFail = true
-
-	if err := setProxyWithRetry(f, 45678, 1); err == nil {
-		t.Fatal("写代理失败时应当返回错误")
-	}
-}
-
-func TestClearProxyVerifiedDetectsFailure(t *testing.T) {
-	f := newFakeDevice()
-	f.clearFail = true
-	f.proxy = "127.0.0.1:45678"
-
-	// 清不掉时必须返回 false，让界面提示用户，而不是假装成功。
-	if clearProxyVerified(f, f.proxy) {
-		t.Error("清除失败却返回 true")
-	}
-
-	f2 := newFakeDevice()
-	f2.proxy = "127.0.0.1:45678"
-	if !clearProxyVerified(f2, f2.proxy) {
-		t.Error("能清掉时应当返回 true")
-	}
-	if f2.proxy != "" {
-		t.Errorf("代理未被清除: %q", f2.proxy)
 	}
 }

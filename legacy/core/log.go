@@ -3,11 +3,9 @@ package core
 import (
 	"encoding/json"
 	"fmt"
-	"sync"
 	"time"
 )
 
-// Status 是对外暴露的运行状态快照。
 type statusInfo struct {
 	Running    bool   `json:"running"`
 	Relay      string `json:"relay"`
@@ -64,41 +62,11 @@ func Logs() string {
 	if e == nil {
 		return ""
 	}
-	return e.logs.dump()
-}
-
-// ringLog 是一个固定容量的日志环形缓冲。
-type ringLog struct {
-	mu    sync.Mutex
-	lines []string
-}
-
-const logCapacity = 200
-
-func (l *ringLog) add(msg string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.lines = append(l.lines, msg)
-	if len(l.lines) > logCapacity {
-		l.lines = l.lines[len(l.lines)-logCapacity:]
-	}
-}
-
-func (l *ringLog) dump() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := make([]byte, 0, len(l.lines)*48)
-	for _, line := range l.lines {
-		out = append(out, line...)
-		out = append(out, '\n')
-	}
-	return string(out)
+	return e.logs.Text()
 }
 
 func (e *engine) logf(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
-	e.logs.add(time.Now().Format("15:04:05") + " " + msg)
-	// 同时写 stderr：Android 上会进 logcat，便于用 adb 看完整日志，
-	// 界面日志区只有固定高度，早期的关键行会被挤出可视区域。
+	e.logs.Add(time.Now().Format("15:04:05") + " " + msg)
 	println("rvtcore: " + msg)
 }

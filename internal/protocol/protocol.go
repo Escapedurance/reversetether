@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 )
 
 const (
@@ -106,17 +107,17 @@ func (h *Header) Encode() []byte {
 
 // ReadHeader 从连接读取并校验握手。
 func ReadHeader(r io.Reader) (*Header, error) {
-	fixed := make([]byte, headerFixedLen)
-	if _, err := io.ReadFull(r, fixed); err != nil {
+	var buf [headerFixedLen + 16 + 2]byte
+	if _, err := io.ReadFull(r, buf[:headerFixedLen]); err != nil {
 		return nil, err
 	}
-	if string(fixed[0:4]) != Magic {
+	if string(buf[0:4]) != Magic {
 		return nil, ErrBadMagic
 	}
-	if fixed[4] != Version {
+	if buf[4] != Version {
 		return nil, ErrBadVersion
 	}
-	h := &Header{Proto: fixed[5], AddrType: fixed[6]}
+	h := &Header{Proto: buf[5], AddrType: buf[6]}
 	if h.Proto != ProtoTCP && h.Proto != ProtoUDP && h.Proto != ProtoICMP {
 		return nil, ErrBadProto
 	}
@@ -129,7 +130,7 @@ func ReadHeader(r io.Reader) (*Header, error) {
 	default:
 		return nil, ErrBadAddr
 	}
-	rest := make([]byte, alen+2)
+	rest := buf[headerFixedLen : headerFixedLen+alen+2]
 	if _, err := io.ReadFull(r, rest); err != nil {
 		return nil, err
 	}
@@ -150,17 +151,26 @@ func (h *Header) String() string {
 	}
 }
 
+var framePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 2+0xFFFF)
+		return &b
+	},
+}
+
 // WriteFrame 写入一个带 2 字节长度前缀的 UDP 载荷。
+// 使用复用缓冲合并为单次 Write，减少系统调用并避免帧头与载荷拆包发送。
 func WriteFrame(w io.Writer, payload []byte) error {
 	if len(payload) > 0xFFFF {
 		return ErrTooLarge
 	}
-	var hdr [2]byte
-	binary.BigEndian.PutUint16(hdr[:], uint16(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err := w.Write(payload)
+	total := 2 + len(payload)
+	bp := framePool.Get().(*[]byte)
+	buf := *bp
+	binary.BigEndian.PutUint16(buf[:2], uint16(len(payload)))
+	copy(buf[2:], payload)
+	_, err := w.Write(buf[:total])
+	framePool.Put(bp)
 	return err
 }
 

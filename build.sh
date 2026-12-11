@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 反向网络共享构建脚本。
 #
-#   ./build.sh desktop   编译电脑端桌面应用（产物 dist/rvt）
-#   ./build.sh device    编译设备端独立程序（产物 dist/rvtdev-<abi>）
-#   ./build.sh ui        构建前端界面并同步到 internal/assets/dist
-#   ./build.sh all       全部
+#   ./build.sh desktop            编译电脑端桌面应用（产物 dist/rvt）
+#   ./build.sh device             编译设备端独立程序（产物 dist/rvtdev-<abi>）
+#   ./build.sh ui                 构建前端界面并同步到 internal/assets/dist
+#   ./build.sh all                全部
+#   OBFUSCATE=1 ./build.sh all    使用 garble 进行代码与字符串混淆构建
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -80,6 +81,20 @@ build_ui() {
   echo "    完成: $UI_DIST"
 }
 
+# go_build 统一封装普通构建与 garble 混淆构建。
+go_build() {
+  local ldflags="$1 -buildid="
+  local out="$2"
+  local pkg="$3"
+  if [ "${OBFUSCATE:-0}" = "1" ]; then
+    need garble
+    echo "    [混淆] garble -literals -tiny -seed=random -> $out"
+    garble -literals -tiny -seed=random build -trimpath -ldflags "$ldflags" -o "$out" "$pkg"
+  else
+    go build -trimpath -ldflags "$ldflags" -o "$out" "$pkg"
+  fi
+}
+
 # build_desktop 编译电脑端桌面应用。
 build_desktop() {
   need go
@@ -93,7 +108,7 @@ build_desktop() {
   if [ "$(go env GOHOSTOS)" = "windows" ]; then
     ldflags="$ldflags -H=windowsgui"
   fi
-  CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$OUT/rvt$(exe_suffix)" ./cmd/rvt
+  CGO_ENABLED=0 go_build "$ldflags" "$OUT/rvt$(exe_suffix)" ./cmd/rvt
   echo "    完成: $OUT/rvt$(exe_suffix)"
 }
 
@@ -107,7 +122,7 @@ build_device() {
     echo "    -> android/$arch"
     if [ "$arch" = "arm64" ]; then
       CGO_ENABLED=0 GOOS=android GOARCH="$arch" \
-        go build -trimpath -ldflags "-s -w" -o "$OUT/rvtdev-$arch" ./cmd/rvtdev
+        go_build "-s -w" "$OUT/rvtdev-$arch" ./cmd/rvtdev
     else
       cc_bin="$(ndk_cc "$arch")"
       [ -n "$cc_bin" ] || {
@@ -115,7 +130,7 @@ build_device() {
         continue
       }
       CGO_ENABLED=1 GOOS=android GOARCH="$arch" CC="$cc_bin" \
-        go build -trimpath -ldflags "-s -w" -o "$OUT/rvtdev-$arch" ./cmd/rvtdev
+        go_build "-s -w" "$OUT/rvtdev-$arch" ./cmd/rvtdev
     fi
   done
   echo "    完成: $OUT/rvtdev-*"

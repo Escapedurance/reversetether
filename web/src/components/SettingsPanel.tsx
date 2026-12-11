@@ -16,7 +16,6 @@ type Draft = Omit<Config, 'mode'>;
 function toDraft(config: Config): Draft {
   return {
     port: config.port,
-    proxyPort: config.proxyPort,
     dns: config.dns,
     waitSec: config.waitSec,
     serial: config.serial,
@@ -55,7 +54,6 @@ export function SettingsPanel({
       ...config,
       mode: config.mode,
       port: Number(draft.port) || 0,
-      proxyPort: Number(draft.proxyPort) || 0,
       waitSec: Number(draft.waitSec) || 0,
       dns: draft.dns.trim(),
       serial: draft.serial.trim(),
@@ -108,20 +106,6 @@ export function SettingsPanel({
             title="手机端隧道服务在电脑上的监听端口"
           />
           <span className="field-hint">电脑侧监听端口</span>
-        </label>
-
-        <label className="field">
-          <span className="field-label">代理端口</span>
-          <input
-            type="number"
-            className="input"
-            min={1}
-            max={65535}
-            value={draft.proxyPort}
-            onChange={(e) => set('proxyPort', Number(e.target.value))}
-            title="电脑端 HTTP/SOCKS5 代理监听端口"
-          />
-          <span className="field-hint">HTTP/SOCKS5 端口</span>
         </label>
 
         <label className="field">

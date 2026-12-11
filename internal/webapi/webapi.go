@@ -6,18 +6,36 @@ package webapi
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Escapedurance/reversetether/internal/api"
 	"github.com/Escapedurance/reversetether/internal/app"
 	"github.com/Escapedurance/reversetether/internal/logs"
 )
+
+const authCookieName = "rvt_token"
+
+// GenerateToken 生成 256-bit 随机十六进制会话令牌。
+func GenerateToken() (string, error) {
+	var b [32]byte
+	if _, err := io.ReadFull(rand.Reader, b[:]); err != nil {
+		return "", fmt.Errorf("生成会话令牌失败: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
 
 // Server 是界面后端。
 type Server struct {
@@ -29,10 +47,28 @@ type Server struct {
 	autoStartGet func() (bool, string, bool)
 	autoStartSet func(bool) error
 
-	assets fs.FS
-	mux    *http.ServeMux
-	srv    *http.Server
-	ln     net.Listener
+	assets    fs.FS
+	bootID    string
+	authMu    sync.RWMutex
+	authToken string
+	mux       *http.ServeMux
+	srv       *http.Server
+	ln        net.Listener
+}
+
+// SetAuthToken 配置本地管理接口的会话令牌。设置后除 /api/health 外的 /api/* 接口均需携带有效令牌。
+func (s *Server) SetAuthToken(token string) {
+	s.authMu.Lock()
+	s.authToken = strings.TrimSpace(token)
+	s.authMu.Unlock()
+}
+
+// AuthToken 返回当前配置的会话令牌（未启用时为空）。
+func (s *Server) AuthToken() string {
+	s.authMu.RLock()
+	t := s.authToken
+	s.authMu.RUnlock()
+	return t
 }
 
 // SetAutoStart 注入开机自启的读写实现。传 nil 时界面上的开关会被隐藏。
@@ -47,8 +83,10 @@ func New(mgr *app.Manager, assets fs.FS) *Server {
 		mgr:    mgr,
 		hub:    mgr.Hub(),
 		assets: assets,
+		bootID: strconv.FormatInt(time.Now().UnixNano(), 10),
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/state", s.handleState)
 	mux.HandleFunc("/api/start", s.handleStart)
 	mux.HandleFunc("/api/stop", s.handleStop)
@@ -61,7 +99,7 @@ func New(mgr *app.Manager, assets fs.FS) *Server {
 		mux.Handle("/", s.staticHandler())
 	}
 	s.srv = &http.Server{
-		Handler:           mux,
+		Handler:           securityMiddleware(s.authMiddleware(mux)),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 	s.mux = mux
@@ -70,7 +108,7 @@ func New(mgr *app.Manager, assets fs.FS) *Server {
 
 // Handler 返回 HTTP 处理器，便于测试与嵌入其他服务。
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.srv.Handler
 }
 
 // Listen 在 addr 上监听并开始服务，返回实际地址。
@@ -107,6 +145,79 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, api.Response{OK: false, Error: err.Error()})
 }
 
+// handleHealth 是免鉴权的极简探活接口，仅供单实例检测使用，不暴露任何设备或配置信息。
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "app": "rvt"})
+}
+
+// authMiddleware 校验本机会话令牌，防止本机其他非法应用越权调用控制 API。
+func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expected := s.AuthToken()
+		if expected == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// 单实例探活端点免鉴权。
+		if r.URL.Path == "/api/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// 非 API 静态页面：若 URL 带有合法 ?token=...，自动种下 HttpOnly Cookie，
+		// 让后续 EventSource (/api/events) 无缝鉴权。
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			if q := r.URL.Query().Get("token"); q != "" && tokenEqual(q, expected) {
+				http.SetCookie(w, &http.Cookie{
+					Name:     authCookieName,
+					Value:    expected,
+					Path:     "/",
+					HttpOnly: true,
+					SameSite: http.SameSiteStrictMode,
+				})
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if !s.requestAuthorized(r, expected) {
+			writeErr(w, http.StatusUnauthorized, fmt.Errorf("未授权访问：缺少有效的会话令牌"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requestAuthorized(r *http.Request, expected string) bool {
+	if h := strings.TrimSpace(r.Header.Get("X-RVT-Token")); h != "" && tokenEqual(h, expected) {
+		return true
+	}
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		if tokenEqual(strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")), expected) {
+			return true
+		}
+	}
+	if c, err := r.Cookie(authCookieName); err == nil && c.Value != "" && tokenEqual(c.Value, expected) {
+		return true
+	}
+	// EventSource 不支持自定义 Header，允许 /api/events GET 携带 ?token=。
+	if r.URL.Path == "/api/events" && r.Method == http.MethodGet {
+		if q := r.URL.Query().Get("token"); q != "" && tokenEqual(q, expected) {
+			return true
+		}
+	}
+	return false
+}
+
+func tokenEqual(got, expected string) bool {
+	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
+}
+
 // handleState 返回完整状态。
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -139,7 +250,7 @@ func (s *Server) handleAutoStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.AutoStartRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -157,7 +268,11 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.StartRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := validateConfigInput(req.Mode, req.Port, req.DNS, req.WaitSec, req.Serial); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -175,7 +290,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.StopRequest
-	_ = decodeBody(r, &req)
+	_ = decodeBody(w, r, &req)
 	if err := s.mgr.Stop(); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -190,14 +305,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.ConfigRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := validateConfigInput(req.Mode, req.Port, req.DNS, req.WaitSec, req.Serial); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	s.mgr.SetConfig(api.Config{
 		Mode:    req.Mode,
 		Port:    req.Port,
-		Proxy:   req.Proxy,
 		DNS:     req.DNS,
 		WaitSec: req.WaitSec,
 		Serial:  req.Serial,
@@ -214,7 +332,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
 		return
 	}
-	writeJSON(w, http.StatusOK, s.mgr.RefreshDevices())
+	writeJSON(w, http.StatusOK, s.mgr.ForceRefreshDevices())
 }
 
 // handleLogs 返回历史日志。since 为空时返回全部。
@@ -273,6 +391,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !send("state", s.state()) {
 		return
 	}
+	// 发送实例启动标识：开发态热重载时前端据此识别后端已重启并自动刷新。
+	if !send("boot", map[string]string{"id": s.bootID}) {
+		return
+	}
 	// 历史日志也补一次。
 	for _, e := range s.hub.Since(time.Time{}) {
 		if !send("log", api.LogEntry{Time: e.Time, Level: string(e.Level), Message: e.Message}) {
@@ -321,14 +443,93 @@ func (s *Server) staticHandler() http.Handler {
 	})
 }
 
-// decodeBody 解析请求体，空体视为零值。
-func decodeBody(r *http.Request, v any) error {
+// decodeBody 解析请求体，限制最大 64 KiB 防止超大包耗尽内存，空体视为零值。
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(v); err != nil {
-		if err.Error() == "EOF" {
+		if err == io.EOF {
 			return nil
 		}
 		return fmt.Errorf("请求体解析失败: %w", err)
+	}
+	return nil
+}
+
+// securityMiddleware 防御 DNS 重绑定、跨站请求伪造（CSRF）与常见响应头风险。
+func securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+
+		if r.Host != "" && !isLoopbackHost(r.Host) {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("禁止非本机 Host 访问"))
+			return
+		}
+
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("拒绝跨站请求"))
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" && !isLoopbackOrigin(origin) {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("拒绝非本机 Origin 请求"))
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLoopbackHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return isLoopbackHost(u.Host)
+}
+
+func validateConfigInput(mode api.Mode, port int, dns string, waitSec int, serial string) error {
+	switch mode {
+	case "", api.ModeAPK, api.ModeRoot:
+	default:
+		return fmt.Errorf("未知的模式 %q（仅支持 apk / root）", mode)
+	}
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("端口 %d 超出有效范围 (0-65535)", port)
+	}
+	if waitSec < 0 || waitSec > 300 {
+		return fmt.Errorf("等待超时 %d 秒超出范围 (0-300)", waitSec)
+	}
+	if dns = strings.TrimSpace(dns); dns != "" && net.ParseIP(dns) == nil {
+		return fmt.Errorf("无效的 DNS IP 地址: %q", dns)
+	}
+	for i := 0; i < len(serial); i++ {
+		c := serial[i]
+		if c <= ' ' || c == ';' || c == '|' || c == '&' || c == '$' || c == '`' || c == '"' || c == '\'' {
+			return fmt.Errorf("设备序列号包含非法字符")
+		}
 	}
 	return nil
 }

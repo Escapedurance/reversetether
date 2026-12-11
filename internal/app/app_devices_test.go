@@ -252,7 +252,7 @@ func TestSetSerialSelectsSpecifiedDevice(t *testing.T) {
 func TestConfigDefaultsAreUsable(t *testing.T) {
 	// 界面一启动就要能拿到一份可用配置，否则首个 Start 会带 0 端口。
 	cfg := New().Config()
-	if cfg.Port <= 0 || cfg.Proxy <= 0 {
+	if cfg.Port <= 0 {
 		t.Errorf("默认配置端口不可用: %+v", cfg)
 	}
 	if cfg.Mode == "" {

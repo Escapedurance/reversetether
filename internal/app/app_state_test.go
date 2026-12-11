@@ -12,12 +12,9 @@ import (
 // fakeSession 是 session 的进程内实现，用来在不建真实隧道的情况下
 // 检查 State() 有没有把会话信息如实搬到快照里。
 type fakeSession struct {
-	stats      api.Stats
-	uptime     int64
-	proxyAddr  string
-	socksAddr  string
-	phoneProxy string
-	link       api.LinkStatus
+	stats  api.Stats
+	uptime int64
+	link   api.LinkStatus
 
 	stops int
 }
@@ -27,9 +24,6 @@ func (s *fakeSession) Stats() api.Stats {
 	return s.stats
 }
 func (s *fakeSession) Uptime() int64              { return s.uptime }
-func (s *fakeSession) ProxyAddr() string          { return s.proxyAddr }
-func (s *fakeSession) SOCKSAddr() string          { return s.socksAddr }
-func (s *fakeSession) PhoneProxy() string         { return s.phoneProxy }
 func (s *fakeSession) LinkStatus() api.LinkStatus { return s.link }
 
 // stateWithDevice 造一个「枚举到一台设备并已选中」的管理器。
@@ -118,12 +112,9 @@ func TestStateSelectedDeviceMissing(t *testing.T) {
 func TestStateCarriesSessionSnapshot(t *testing.T) {
 	m := stateWithDevice(detailedDevice("fake-1"), false)
 	sess := &fakeSession{
-		stats:      api.Stats{Active: 3, Total: 9, BytesUp: 1000, BytesDown: 2000, Failures: 1},
-		uptime:     42,
-		proxyAddr:  "127.0.0.1:31418",
-		socksAddr:  "127.0.0.1:31419",
-		phoneProxy: "127.0.0.1:31418",
-		link:       api.LinkStatus{OK: true, Message: "链路正常", ReverseAlive: true},
+		stats:  api.Stats{Active: 3, Total: 9, BytesUp: 1000, BytesDown: 2000, Failures: 1},
+		uptime: 42,
+		link:   api.LinkStatus{OK: true, Message: "链路正常", ReverseAlive: true},
 	}
 	m.running = true
 	m.session = sess
@@ -142,9 +133,6 @@ func TestStateCarriesSessionSnapshot(t *testing.T) {
 	}
 	if st.UptimeSecs != 42 {
 		t.Errorf("UptimeSecs = %d，期望 42", st.UptimeSecs)
-	}
-	if st.ProxyAddr != sess.proxyAddr || st.SOCKSAddr != sess.socksAddr || st.PhoneProxy != sess.phoneProxy {
-		t.Errorf("代理地址没搬全: %+v", st)
 	}
 	if !st.LinkStatus.OK || st.LinkStatus.Message != "链路正常" {
 		t.Errorf("链路状态没搬过来: %+v", st.LinkStatus)
@@ -210,24 +198,23 @@ func TestStateTunnelAvailability(t *testing.T) {
 	offline.State = "offline" // 连着但没授权 USB 调试
 
 	cases := []struct {
-		name    string
-		device  *adb.Device
-		rooted  bool
-		hasAPK  bool
-		want    bool
-		wantMsg string
+		name     string
+		device   *adb.Device
+		rooted   bool
+		hasAPK   bool
+		wantAPK  bool
+		wantRoot bool
+		wantMsg  string
 	}{
-		{name: "有 root", rooted: true, want: true},
-		{name: "没 root 但装了 App", hasAPK: true, want: true},
-		{
-			name: "没 root 也没 App", want: false,
-			wantMsg: "设备未 root，也没有安装手机端 App",
-		},
-		{
-			name: "设备未就绪", device: &offline, want: false,
-			wantMsg: "设备尚未就绪",
-		},
+		{name: "有 root 无 App", rooted: true, wantAPK: false, wantRoot: true},
+		{name: "没 root 但装了 App", hasAPK: true, wantAPK: true, wantRoot: false, wantMsg: "未 Root"},
+		{name: "有 root 且装了 App", rooted: true, hasAPK: true, wantAPK: true, wantRoot: true},
+		{name: "设备未就绪", device: &offline, wantAPK: false, wantRoot: false, wantMsg: "设备尚未就绪"},
 	}
+
+	origFindAPK := findAPKFunc
+	findAPKFunc = func() (string, bool) { return "", false }
+	t.Cleanup(func() { findAPKFunc = origFindAPK })
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -239,13 +226,16 @@ func TestStateTunnelAvailability(t *testing.T) {
 			m := stateWithDevice(d, c.hasAPK)
 
 			st := m.State()
-			if got := st.Available[1].Available; got != c.want {
-				t.Errorf("可用性 = %v，期望 %v（原因 %q）", got, c.want, st.Available[1].Unavailable)
+			if got := st.Available[0].Available; got != c.wantAPK {
+				t.Errorf("App 模式可用性 = %v，期望 %v（原因 %q）", got, c.wantAPK, st.Available[0].Unavailable)
+			}
+			if got := st.Available[1].Available; got != c.wantRoot {
+				t.Errorf("Root 模式可用性 = %v，期望 %v（原因 %q）", got, c.wantRoot, st.Available[1].Unavailable)
 			}
 			if c.wantMsg != "" && !strings.Contains(st.Available[1].Unavailable, c.wantMsg) {
-				t.Errorf("原因 = %q，期望包含 %q", st.Available[1].Unavailable, c.wantMsg)
+				t.Errorf("Root 不可用原因 = %q，期望包含 %q", st.Available[1].Unavailable, c.wantMsg)
 			}
-			if c.want && st.Available[1].Unavailable != "" {
+			if c.wantRoot && st.Available[1].Unavailable != "" {
 				t.Errorf("可用时不该带原因，实际 %q", st.Available[1].Unavailable)
 			}
 		})

@@ -1,10 +1,12 @@
 package relay
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +23,7 @@ type dnsEntry struct {
 // 游戏和 App 在登录阶段会对同一批域名反复查询（重试、多个 SDK 各自解析），
 // 没有缓存时每次都要走一遍上游，几十毫秒的开销会被放大成秒级等待。
 type dnsCache struct {
-	mu sync.Mutex
+	mu sync.RWMutex
 	m  map[string]dnsEntry
 }
 
@@ -37,13 +39,14 @@ func newDNSCache() *dnsCache {
 // 解析、之后全失败」，应用侧看起来就是连不上、下载停住。所以命中时必须把
 // ID 换成当前查询的 ID。
 func (c *dnsCache) get(query []byte) []byte {
-	name, qtype, ok := qname(query)
+	var keyBuf [272]byte
+	keyBytes, ok := dnsCacheKey(query, keyBuf[:0])
 	if !ok {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, hit := c.m[name+qtypeKey(qtype)]
+	c.mu.RLock()
+	e, hit := c.m[string(keyBytes)]
+	c.mu.RUnlock()
 	if !hit || time.Now().After(e.expires) {
 		return nil
 	}
@@ -83,7 +86,8 @@ func (c *dnsCache) reset() {
 // 单次 1～4 秒。手机下载漫画/图片时会连续建连，缓存一过期就得重等一次
 // 解析，应用侧的超时往往等不及，看起来就是「下一会儿就停」。
 func (c *dnsCache) put(query, resp []byte) {
-	name, qtype, ok := qname(query)
+	var keyBuf [272]byte
+	keyBytes, ok := dnsCacheKey(query, keyBuf[:0])
 	if !ok || len(resp) < 12 {
 		return
 	}
@@ -93,6 +97,7 @@ func (c *dnsCache) put(query, resp []byte) {
 	if failed {
 		ttl = 5 * time.Second
 	}
+	key := string(keyBytes)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -108,11 +113,45 @@ func (c *dnsCache) put(query, resp []byte) {
 			c.m = make(map[string]dnsEntry)
 		}
 	}
-	c.m[name+qtypeKey(qtype)] = dnsEntry{resp: resp, expires: time.Now().Add(ttl)}
+	c.m[key] = dnsEntry{resp: resp, expires: time.Now().Add(ttl)}
 }
 
-func qtypeKey(t uint16) string {
-	return fmt.Sprintf("/%d", t)
+// dnsCacheKey 把查询里的「小写域名/qtype」写入 dst，避免 strings.Builder 和 fmt.Sprintf 分配。
+func dnsCacheKey(q []byte, dst []byte) ([]byte, bool) {
+	if len(q) < 12 {
+		return nil, false
+	}
+	p := 12
+	for {
+		if p >= len(q) {
+			return nil, false
+		}
+		l := int(q[p])
+		p++
+		if l == 0 {
+			break
+		}
+		if l&0xc0 != 0 || p+l > len(q) {
+			return nil, false
+		}
+		if len(dst) > 0 {
+			dst = append(dst, '.')
+		}
+		for _, b := range q[p : p+l] {
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			dst = append(dst, b)
+		}
+		p += l
+	}
+	if p+4 > len(q) {
+		return nil, false
+	}
+	qtype := binary.BigEndian.Uint16(q[p : p+2])
+	dst = append(dst, '/')
+	dst = strconv.AppendUint(dst, uint64(qtype), 10)
+	return dst, true
 }
 
 // qname 解析查询里的域名（小写）与查询类型。压缩指针不合法，
@@ -234,11 +273,21 @@ func skipQuestion(resp []byte) int {
 //
 // 但 TCP 在少数网络会被拦，串行等它超时会把每个国内域名都拖慢两秒。
 // 所以两路并发，UDP 先到就用 UDP，UDP 丢了 TCP 兜底。
+var udpDNSPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 65535)
+		return &b
+	},
+}
+
 func (s *Server) plainQuery(query []byte) ([]byte, error) {
 	servers := s.dnsServers()
 	if len(servers) == 0 {
 		return nil, fmt.Errorf("未配置上游 DNS")
 	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	type result struct {
 		resp []byte
@@ -247,11 +296,11 @@ func (s *Server) plainQuery(query []byte) ([]byte, error) {
 	ch := make(chan result, len(servers)*2)
 	for _, srv := range servers {
 		go func(server string) {
-			resp, err := queryTCP(server, query, 2500*time.Millisecond)
+			resp, err := queryTCP(ctx, server, query, 2500*time.Millisecond)
 			ch <- result{resp, err}
 		}(srv)
 		go func(server string) {
-			resp, err := queryUDP(server, query, 2*time.Second)
+			resp, err := queryUDP(ctx, server, query, 2*time.Second)
 			ch <- result{resp, err}
 		}(srv)
 	}
@@ -293,13 +342,16 @@ func (s *Server) dnsServers() []string {
 }
 
 // queryTCP 通过 TCP 53 查询：报文前加 2 字节长度前缀。
-func queryTCP(server string, query []byte, timeout time.Duration) ([]byte, error) {
+func queryTCP(ctx context.Context, server string, query []byte, timeout time.Duration) ([]byte, error) {
 	target := net.JoinHostPort(server, "53")
-	conn, err := net.DialTimeout("tcp", target, timeout)
+	d := net.Dialer{Timeout: timeout}
+	conn, err := d.DialContext(ctx, "tcp", target)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
+	stopWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopWatch()
 
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 
@@ -329,30 +381,40 @@ func queryTCP(server string, query []byte, timeout time.Duration) ([]byte, error
 }
 
 // queryUDP 向单个 DNS 服务器发一次查询并等待应答。
-func queryUDP(server string, query []byte, timeout time.Duration) ([]byte, error) {
+func queryUDP(ctx context.Context, server string, query []byte, timeout time.Duration) ([]byte, error) {
 	target := net.JoinHostPort(server, "53")
-	conn, err := net.DialTimeout("udp", target, timeout)
+	d := net.Dialer{Timeout: timeout}
+	conn, err := d.DialContext(ctx, "udp", target)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
+	stopWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopWatch()
 
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write(query); err != nil {
 		return nil, err
 	}
-	buf := make([]byte, 65535)
+	bp := udpDNSPool.Get().(*[]byte)
+	buf := *bp
 	n, err := conn.Read(buf)
 	if err != nil {
+		udpDNSPool.Put(bp)
 		return nil, err
 	}
 	// 来自其它地址的应答不予采信。
-	if resp := buf[:n]; len(resp) >= 12 {
-		if binary.BigEndian.Uint16(resp[0:2]) != binary.BigEndian.Uint16(query[0:2]) {
+	if n >= 12 {
+		if binary.BigEndian.Uint16(buf[0:2]) != binary.BigEndian.Uint16(query[0:2]) {
+			udpDNSPool.Put(bp)
 			return nil, fmt.Errorf("DNS 事务 ID 不匹配")
 		}
+		resp := make([]byte, n)
+		copy(resp, buf[:n])
+		udpDNSPool.Put(bp)
 		return resp, nil
 	}
+	udpDNSPool.Put(bp)
 	return nil, fmt.Errorf("DNS 应答过短: %d 字节", n)
 }
 

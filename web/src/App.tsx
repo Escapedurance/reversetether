@@ -10,9 +10,8 @@ import { SettingsPanel } from './components/SettingsPanel';
 import type { Config, Mode } from './types';
 
 const DEFAULT_CONFIG: Config = {
-  mode: 'proxy',
-  port: 8888,
-  proxyPort: 7890,
+  mode: 'apk',
+  port: 31416,
   dns: '',
   waitSec: 30,
   serial: '',
@@ -20,23 +19,31 @@ const DEFAULT_CONFIG: Config = {
 
 /** 顶部分段控件用的短名称；长名称留给模式卡，避免顶栏被撑开。 */
 const MODE_LABEL: Record<Mode, string> = {
-  proxy: '代理模式',
-  tunnel: '全隧道模式',
+  apk: 'App 模式',
+  root: 'Root 模式',
 };
 
 export default function App() {
   const backend = useBackend();
   const { state } = backend;
 
-  const [mode, setMode] = useState<Mode>('proxy');
+  const [mode, setMode] = useState<Mode>('apk');
   const [modeTouched, setModeTouched] = useState(false);
   const [serial, setSerial] = useState('');
 
   // 后端配置到达后同步默认值；用户手动改过模式后不再覆盖。
+  // 序列号在「尚未选中」或「之前选中的设备已离线」时跟随后端当前选中的设备，
+  // 避免拔掉旧手机换新手机后前端仍带着旧序列号发 /api/start 导致 409。
   useEffect(() => {
     if (!state) return;
-    if (!modeTouched) setMode(state.config.mode === 'tunnel' ? 'tunnel' : 'proxy');
-    setSerial((prev) => (prev === '' ? state.config.serial ?? '' : prev));
+    if (!modeTouched) setMode(state.config.mode === 'root' ? 'root' : 'apk');
+    const list = state.devices ?? [];
+    setSerial((prev) => {
+      if (prev === '' || !list.some((d) => d.serial === prev)) {
+        return state.config.serial ?? '';
+      }
+      return prev;
+    });
   }, [state, modeTouched]);
 
   const config = useMemo<Config>(() => {
@@ -70,7 +77,6 @@ export default function App() {
     void backend.doStart({
       mode,
       port: config.port,
-      proxyPort: config.proxyPort,
       dns: config.dns,
       waitSec: config.waitSec,
       serial: config.serial,
@@ -97,7 +103,6 @@ export default function App() {
       void backend.doSaveConfig({
         mode: next.mode,
         port: next.port,
-        proxyPort: next.proxyPort,
         dns: next.dns,
         waitSec: next.waitSec,
         serial: next.serial,
@@ -107,31 +112,34 @@ export default function App() {
   );
 
   const modeInfos = state?.available ?? [];
-  const proxyInfo = modeInfos.find((m) => m.id === 'proxy');
-  const tunnelInfo = modeInfos.find((m) => m.id === 'tunnel');
-  const tunnelDisabled = !tunnelInfo || !tunnelInfo.available;
-  const proxyDisabled = !!proxyInfo && !proxyInfo.available;
+  const apkInfo = modeInfos.find((m) => m.id === 'apk');
+  const rootInfo = modeInfos.find((m) => m.id === 'root');
+  const apkDisabled = !apkInfo || !apkInfo.available;
+  const rootDisabled = !rootInfo || !rootInfo.available;
 
-  // 后端判定隧道模式不可用时，自动回落到代理模式，避免停留在无法启动的状态。
+  // 当前所选模式不可用而另一种模式可用时，自动切换到可用模式。
   useEffect(() => {
-    if (mode === 'tunnel' && tunnelDisabled) {
+    if (mode === 'root' && rootDisabled && !apkDisabled) {
       setModeTouched(false);
-      setMode('proxy');
+      setMode('apk');
+    } else if (mode === 'apk' && apkDisabled && !rootDisabled) {
+      setModeTouched(false);
+      setMode('root');
     }
-  }, [mode, tunnelDisabled]);
+  }, [mode, apkDisabled, rootDisabled]);
 
   const modeOptions = [
     {
-      id: 'proxy' as Mode,
-      label: MODE_LABEL.proxy,
-      disabled: proxyDisabled,
-      title: proxyDisabled ? (proxyInfo?.unavailable ?? '代理模式不可用') : undefined,
+      id: 'apk' as Mode,
+      label: MODE_LABEL.apk,
+      disabled: apkDisabled,
+      title: apkDisabled ? (apkInfo?.unavailable ?? 'App 模式不可用') : undefined,
     },
     {
-      id: 'tunnel' as Mode,
-      label: MODE_LABEL.tunnel,
-      disabled: tunnelDisabled,
-      title: tunnelDisabled ? (tunnelInfo?.unavailable ?? '隧道模式不可用') : undefined,
+      id: 'root' as Mode,
+      label: MODE_LABEL.root,
+      disabled: rootDisabled,
+      title: rootDisabled ? (rootInfo?.unavailable ?? 'Root 模式不可用') : undefined,
     },
   ];
 
@@ -154,7 +162,10 @@ export default function App() {
         {backend.apiError && (
           <div className="alert alert-error" role="alert">
             <span className="alert-icon" aria-hidden="true">
-              ✕
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <path d="m15 9-6 6M9 9l6 6" />
+              </svg>
             </span>
             <div className="alert-body">
               <strong>操作失败</strong>
@@ -169,7 +180,10 @@ export default function App() {
         {backend.adbError && (
           <div className="alert alert-error" role="alert">
             <span className="alert-icon" aria-hidden="true">
-              ✕
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <path d="m15 9-6 6M9 9l6 6" />
+              </svg>
             </span>
             <div className="alert-body">
               <strong>adb 无法通信{backend.adbRestarting ? '（正在自动重启）' : ''}</strong>
@@ -183,10 +197,13 @@ export default function App() {
           </div>
         )}
 
-        {backend.lastError && (
+        {backend.lastError && backend.lastError !== backend.apiError && (
           <div className="alert alert-warn" role="alert">
             <span className="alert-icon" aria-hidden="true">
-              !
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+                <path d="M12 9v4M12 17h.01" />
+              </svg>
             </span>
             <div className="alert-body">
               <strong>后端错误</strong>
@@ -198,7 +215,10 @@ export default function App() {
         {link && !link.ok && (
           <div className="alert alert-warn" role="alert">
             <span className="alert-icon" aria-hidden="true">
-              !
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+                <path d="M12 9v4M12 17h.01" />
+              </svg>
             </span>
             <div className="alert-body">
               <strong>手机网络已中断</strong>
@@ -210,7 +230,9 @@ export default function App() {
         {link && link.ok && (
           <div className="alert alert-success" role="status">
             <span className="alert-icon" aria-hidden="true">
-              ✓
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
             </span>
             <div className="alert-body">
               <strong>共享正常</strong>
@@ -234,9 +256,6 @@ export default function App() {
             samples={samples}
             uptimeSecs={state?.uptimeSecs ?? 0}
             running={state?.running ?? false}
-            proxyAddr={state?.proxyAddr ?? ''}
-            socksAddr={state?.socksAddr ?? ''}
-            phoneProxy={state?.phoneProxy ?? ''}
           />
         </div>
 
@@ -262,8 +281,9 @@ export default function App() {
         <footer className="footer">
           <span>反向网络共享 {state?.version ? `v${state.version}` : ''}</span>
           <span>
-            {proxyInfo?.available === false ? `代理模式不可用：${proxyInfo.unavailable}` : null}
-            {tunnelInfo?.available === false ? `隧道模式不可用：${tunnelInfo.unavailable}` : null}
+            {apkInfo?.available === false ? `App 模式不可用：${apkInfo.unavailable}` : null}
+            {apkInfo?.available === false && rootInfo?.available === false ? ' · ' : null}
+            {rootInfo?.available === false ? `Root 模式不可用：${rootInfo.unavailable}` : null}
           </span>
         </footer>
       </main>

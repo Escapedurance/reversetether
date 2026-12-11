@@ -4,8 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/Escapedurance/reversetether/internal/api"
 )
 
 // withFastCleanupRetry 把残留代理清理里的两处重试间隔压到 0。
@@ -101,22 +99,6 @@ func TestCleanupClearsOurOwnStalePort(t *testing.T) {
 	}
 	if got := f.GlobalProxy(); got != "" {
 		t.Errorf("残留代理应当被清除，实际 %q", got)
-	}
-}
-
-func TestCleanupUsesConfiguredPort(t *testing.T) {
-	f := newFakeDevice()
-	f.proxy = "127.0.0.1:40555"
-	m := cleanupManager(t, f)
-	// 用户改过端口时，上次残留的也是那个端口，同样要认。
-	m.SetConfig(api.Config{Mode: api.ModeProxy, Port: 31416, Proxy: 40555})
-
-	cur, err := m.CleanupStaleProxy()
-	if err != nil {
-		t.Fatalf("清理失败: %v", err)
-	}
-	if cur != "127.0.0.1:40555" {
-		t.Errorf("配置里的端口也该被识别为残留，实际 %q", cur)
 	}
 }
 

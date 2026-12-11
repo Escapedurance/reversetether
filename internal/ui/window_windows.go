@@ -48,7 +48,7 @@ func openWebView2(opt Options) error {
 	}
 
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
-		Debug:     false,
+		Debug:     opt.Debug,
 		AutoFocus: true,
 		DataPath:  dp,
 		WindowOptions: webview2.WindowOptions{
