@@ -194,7 +194,7 @@ func TestProxyUDPViaUpstream(t *testing.T) {
 	srv.SetUpstream(fake.addr)
 	relay := startServer(t, srv)
 
-	conn := handshake(t, relay, protocol.NewHeader(protocol.ProtoUDP, net.ParseIP("203.0.113.7"), 443))
+	conn := handshake(t, relay, protocol.NewHeader(protocol.ProtoUDP, net.ParseIP("203.0.113.7"), 8443))
 	defer conn.Close()
 
 	payload := []byte("udp-via-upstream")
@@ -236,6 +236,63 @@ func TestProxyUDPFallbackWhenUpstreamRefuses(t *testing.T) {
 	got, err := protocol.ReadFrame(conn, buf)
 	if err != nil {
 		t.Fatalf("退回直连后仍无回包: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("回包不一致: %q", got)
+	}
+}
+
+func TestProxyUDPBlocksQUICByDefault(t *testing.T) {
+	srv := NewServer("223.5.5.5", "", false, nil)
+	relay := startServer(t, srv)
+
+	conn, err := net.DialTimeout("tcp", relay, 3*time.Second)
+	if err != nil {
+		t.Fatalf("连接中继失败: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	hdr := protocol.NewHeader(protocol.ProtoUDP, net.ParseIP("203.0.113.7"), 443)
+	if _, err := conn.Write(hdr.Encode()); err != nil {
+		t.Fatalf("写握手头失败: %v", err)
+	}
+	var status [1]byte
+	if _, err := io.ReadFull(conn, status[:]); err != nil {
+		t.Fatalf("读握手状态失败: %v", err)
+	}
+	if status[0] != protocol.StatusRefused {
+		t.Fatalf("默认应拒绝 UDP 443，实际状态=%d", status[0])
+	}
+	if _, _, _, _, fail := srv.Stats(); fail != 0 {
+		t.Fatalf("主动拒绝 QUIC 不应计入失败次数，实际=%d", fail)
+	}
+}
+
+func TestProxyUDPAllowsQUICWhenEnabled(t *testing.T) {
+	if !loopback.UDPLoopbackSupported() {
+		t.Skip("本机 UDP 回环不通，跳过")
+	}
+	fake := newFakeSOCKSUDP(t, false)
+	srv := NewServerWithOptions(Options{
+		UpstreamDNS: "223.5.5.5",
+		AllowQUIC:   true,
+	})
+	srv.SetUpstream(fake.addr)
+	relay := startServer(t, srv)
+
+	conn := handshake(t, relay, protocol.NewHeader(protocol.ProtoUDP, net.ParseIP("203.0.113.7"), 443))
+	defer conn.Close()
+
+	payload := []byte("quic-allowed")
+	if err := protocol.WriteFrame(conn, payload); err != nil {
+		t.Fatalf("发送帧失败: %v", err)
+	}
+	buf := make([]byte, 2048)
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := protocol.ReadFrame(conn, buf)
+	if err != nil {
+		t.Fatalf("允许 QUIC 后未收到回包: %v", err)
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("回包不一致: %q", got)

@@ -6,34 +6,28 @@ package api
 
 import "time"
 
-// Mode 是共享模式（仅保留 App 模式与 Root 模式）。
+// Mode 是共享模式（仅保留 App 模式）。
 type Mode string
 
 const (
 	// ModeAPK 是 App 全隧道模式：手机端运行 VpnService App 建立 tun，免 root、飞行模式可用。
 	ModeAPK Mode = "apk"
-	// ModeRoot 是 Root 全隧道模式：设备端以 root 权限运行独立程序 rvtdev 建立 tun，零安装且启用 AES-256-GCM 加密认证。
-	ModeRoot Mode = "root"
 )
 
-// ModeInfo 描述一种模式的可用性与说明。
 type ModeInfo struct {
 	ID          Mode   `json:"id"`
 	Name        string `json:"name"`
 	Summary     string `json:"summary"`
 	Available   bool   `json:"available"`
 	Unavailable string `json:"unavailable"`
-	NeedsRoot   bool   `json:"needsRoot"`
 }
 
-// DeviceInfo 描述一台手机。
 type DeviceInfo struct {
 	Serial  string `json:"serial"`
 	State   string `json:"state"`
 	Model   string `json:"model"`
 	Android string `json:"android"`
 	ABI     string `json:"abi"`
-	Rooted  bool   `json:"rooted"`
 	Ready   bool   `json:"ready"`
 }
 
@@ -70,7 +64,6 @@ type State struct {
 	Config     Config       `json:"config"`
 	Stats      Stats        `json:"stats"`
 	UptimeSecs int64        `json:"uptimeSecs"`
-	Rooted     bool         `json:"rooted"`
 	LastError  string       `json:"lastError"`
 	Version    string       `json:"version"`
 	ServerTime time.Time    `json:"serverTime"`
@@ -89,8 +82,49 @@ type State struct {
 	// ADBRestarting 表示程序正在自动重启 adb 服务端以自愈。
 	ADBRestarting bool `json:"adbRestarting,omitempty"`
 
-	// LinkStatus 描述手机到电脑这条链路的实时健康状况。
 	LinkStatus LinkStatus `json:"linkStatus"`
+
+	Attachments AttachmentsState `json:"attachments"`
+}
+
+type AttachmentStatus string
+
+const (
+	AttachmentLatest       AttachmentStatus = "latest"
+	AttachmentOutdated     AttachmentStatus = "outdated"
+	AttachmentNotInstalled AttachmentStatus = "not_installed"
+	AttachmentLocalMissing AttachmentStatus = "local_missing"
+	AttachmentNoDevice     AttachmentStatus = "no_device"
+	AttachmentUnknown      AttachmentStatus = "unknown"
+)
+
+type AttachmentInfo struct {
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	Status        AttachmentStatus `json:"status"`
+	UpToDate      bool             `json:"upToDate"`
+	CanUpdate     bool             `json:"canUpdate"`
+	LocalFile     string           `json:"localFile,omitempty"`
+	LocalHash     string           `json:"localHash,omitempty"`
+	RemoteHash    string           `json:"remoteHash,omitempty"`
+	RemoteVersion string           `json:"remoteVersion,omitempty"`
+	Message       string           `json:"message"`
+}
+
+type AttachmentsState struct {
+	Serial    string           `json:"serial,omitempty"`
+	CheckedAt time.Time        `json:"checkedAt,omitempty"`
+	AllLatest bool             `json:"allLatest"`
+	Items     []AttachmentInfo `json:"items"`
+}
+
+type CheckAttachmentsRequest struct {
+	Serial string `json:"serial"`
+}
+
+type UpdateAttachmentRequest struct {
+	Serial string `json:"serial"`
+	Target string `json:"target"`
 }
 
 // LinkStatus 描述链路健康状况。

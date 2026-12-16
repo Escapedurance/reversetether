@@ -119,6 +119,61 @@ func TestCounterConnAndPipeBothWays(t *testing.T) {
 	}
 }
 
+func TestCounterConnPreservesCloseWrite(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	reply := []byte("after-half-close")
+	srvErr := make(chan error, 1)
+	go func() {
+		srv, err := ln.Accept()
+		if err != nil {
+			srvErr <- err
+			return
+		}
+		defer srv.Close()
+		_ = srv.SetDeadline(time.Now().Add(3 * time.Second))
+		// 客户端半关闭写端后，服务端应读到 EOF，但仍可沿反向写回响应。
+		if _, err := io.ReadAll(srv); err != nil {
+			srvErr <- err
+			return
+		}
+		_, err = srv.Write(reply)
+		srvErr <- err
+	}()
+
+	cli, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer cli.Close()
+	_ = cli.SetDeadline(time.Now().Add(3 * time.Second))
+
+	var up, down atomic.Int64
+	cc := CounterConn{Conn: cli, Up: &up, Down: &down}
+	if _, err := cc.Write([]byte("req")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	CloseWrite(cc)
+
+	got := make([]byte, len(reply))
+	if _, err := io.ReadFull(cc, got); err != nil {
+		t.Fatalf("半关闭后应仍能读完服务端回包，实际失败: %v", err)
+	}
+	if !bytes.Equal(got, reply) {
+		t.Fatalf("回包 = %q, 期望 %q", got, reply)
+	}
+	if err := <-srvErr; err != nil {
+		t.Fatalf("服务端异常: %v", err)
+	}
+	if up.Load() != 3 || down.Load() != int64(len(reply)) {
+		t.Fatalf("计数异常: up=%d down=%d", up.Load(), down.Load())
+	}
+}
+
 func TestForwarderDialTunnelPlainAndSecure(t *testing.T) {
 	key, err := protocol.GenerateKey()
 	if err != nil {

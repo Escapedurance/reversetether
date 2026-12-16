@@ -147,7 +147,8 @@ func TestProxyTCPLargePayload(t *testing.T) {
 
 func TestProxyUDP(t *testing.T) {
 	echo := udpEchoServer(t)
-	relay := startServer(t, NewServer("223.5.5.5", "", false, nil))
+	srv := NewServer("223.5.5.5", "", false, nil)
+	relay := startServer(t, srv)
 
 	conn := handshake(t, relay, protocol.NewHeader(protocol.ProtoUDP, echo.IP, uint16(echo.Port)))
 	defer conn.Close()
@@ -164,6 +165,10 @@ func TestProxyUDP(t *testing.T) {
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("数据报不一致: 期望 %q 实际 %q", payload, got)
+	}
+	tcpActive, udpActive := srv.ProtocolActive()
+	if tcpActive != 0 || udpActive != 1 {
+		t.Fatalf("UDP 连接期间协议活跃数异常: tcp=%d udp=%d", tcpActive, udpActive)
 	}
 }
 
@@ -469,6 +474,10 @@ func TestStatsUpdateDuringStream(t *testing.T) {
 	_, _, up, down, _ := srv.Stats()
 	if up == 0 || down == 0 {
 		t.Fatalf("长连接期间统计未更新: up=%d down=%d", up, down)
+	}
+	tcpActive, udpActive := srv.ProtocolActive()
+	if tcpActive != 1 || udpActive != 0 {
+		t.Fatalf("TCP 连接期间协议活跃数异常: tcp=%d udp=%d", tcpActive, udpActive)
 	}
 }
 

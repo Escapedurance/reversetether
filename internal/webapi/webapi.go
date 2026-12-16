@@ -54,6 +54,8 @@ type Server struct {
 	mux       *http.ServeMux
 	srv       *http.Server
 	ln        net.Listener
+	closeOnce sync.Once
+	done      chan struct{}
 }
 
 // SetAuthToken 配置本地管理接口的会话令牌。设置后除 /api/health 外的 /api/* 接口均需携带有效令牌。
@@ -84,6 +86,7 @@ func New(mgr *app.Manager, assets fs.FS) *Server {
 		hub:    mgr.Hub(),
 		assets: assets,
 		bootID: strconv.FormatInt(time.Now().UnixNano(), 10),
+		done:   make(chan struct{}),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.handleHealth)
@@ -92,6 +95,8 @@ func New(mgr *app.Manager, assets fs.FS) *Server {
 	mux.HandleFunc("/api/stop", s.handleStop)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/devices", s.handleDevices)
+	mux.HandleFunc("/api/attachments/check", s.handleCheckAttachments)
+	mux.HandleFunc("/api/attachments/update", s.handleUpdateAttachments)
 	mux.HandleFunc("/api/logs", s.handleLogs)
 	mux.HandleFunc("/api/autostart", s.handleAutoStart)
 	mux.HandleFunc("/api/events", s.handleEvents)
@@ -124,8 +129,11 @@ func (s *Server) Listen(addr string) (string, error) {
 	return ln.Addr().String(), nil
 }
 
-// Close 停止服务。
+// Close 停止服务，先通知活跃 SSE 连接立即退出，避免 Shutdown 白等 2 秒超时。
 func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = s.srv.Shutdown(ctx)
@@ -335,6 +343,57 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.mgr.ForceRefreshDevices())
 }
 
+func (s *Server) handleCheckAttachments(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	var req api.CheckAttachmentsRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeBody(w, r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if err := validateSerialInput(req.Serial); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	st := s.mgr.CheckAttachments(req.Serial)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleUpdateAttachments(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	var req api.UpdateAttachmentRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := validateSerialInput(req.Serial); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(req.Target) == "" {
+		req.Target = "apk"
+	}
+	if err := s.mgr.UpdateAttachments(req); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeOK(w)
+}
+
+func validateSerialInput(serial string) error {
+	if len(serial) > 128 || strings.ContainsAny(serial, " \t\r\n;|&$`\"'\\") {
+		return fmt.Errorf("设备序列号格式非法")
+	}
+	return nil
+}
+
 // handleLogs 返回历史日志。since 为空时返回全部。
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -406,6 +465,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	for {
 		select {
+		case <-s.done:
+			return
 		case <-r.Context().Done():
 			return
 		case e, ok := <-logCh:
@@ -433,10 +494,16 @@ func (s *Server) staticHandler() http.Handler {
 		}
 		if f, err := s.assets.Open(path); err == nil {
 			f.Close()
+			if strings.HasPrefix(path, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}
 		// 单页应用：任何未知路径都回退到 index.html。
+		w.Header().Set("Cache-Control", "no-cache")
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/"
 		fileServer.ServeHTTP(w, r2)
@@ -462,6 +529,7 @@ func securityMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
@@ -512,9 +580,9 @@ func isLoopbackOrigin(origin string) bool {
 
 func validateConfigInput(mode api.Mode, port int, dns string, waitSec int, serial string) error {
 	switch mode {
-	case "", api.ModeAPK, api.ModeRoot:
+	case "", api.ModeAPK:
 	default:
-		return fmt.Errorf("未知的模式 %q（仅支持 apk / root）", mode)
+		return fmt.Errorf("未知的模式 %q（仅支持 apk）", mode)
 	}
 	if port < 0 || port > 65535 {
 		return fmt.Errorf("端口 %d 超出有效范围 (0-65535)", port)

@@ -42,8 +42,8 @@ func TestStateEndpoint(t *testing.T) {
 	if st.Version == "" {
 		t.Error("状态里应包含版本号")
 	}
-	if len(st.Available) != 2 {
-		t.Errorf("可用模式数 = %d, 期望 2", len(st.Available))
+	if len(st.Available) != 1 {
+		t.Errorf("可用模式数 = %d, 期望 1", len(st.Available))
 	}
 	if st.Config.Port == 0 {
 		t.Error("状态里应包含默认端口配置")
@@ -102,7 +102,7 @@ func TestStopWithoutStart(t *testing.T) {
 func TestConfigEndpoint(t *testing.T) {
 	mgr, srv := newTestServer(t)
 
-	body := `{"mode":"root","port":40000,"dns":"1.1.1.1","waitSec":15,"serial":"abc123"}`
+	body := `{"mode":"apk","port":40000,"dns":"1.1.1.1","waitSec":15,"serial":"abc123"}`
 	resp, err := srv.Client().Post(srv.URL+"/api/config", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("请求失败: %v", err)
@@ -110,8 +110,8 @@ func TestConfigEndpoint(t *testing.T) {
 	defer resp.Body.Close()
 
 	cfg := mgr.Config()
-	if cfg.Mode != api.ModeRoot {
-		t.Errorf("模式 = %q, 期望 root", cfg.Mode)
+	if cfg.Mode != api.ModeAPK {
+		t.Errorf("模式 = %q, 期望 apk", cfg.Mode)
 	}
 	if cfg.Port != 40000 {
 		t.Errorf("端口 = %d, 期望 40000", cfg.Port)
@@ -228,5 +228,45 @@ func TestHealthTiming(t *testing.T) {
 
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("状态接口耗时 %v, 过慢", elapsed)
+	}
+}
+
+func TestAttachmentsEndpoints(t *testing.T) {
+	_, srv := newTestServer(t)
+
+	resp, err := srv.Client().Post(srv.URL+"/api/attachments/check", "application/json", strings.NewReader(`{"serial":""}`))
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("状态码 = %d, 期望 200", resp.StatusCode)
+	}
+	var st api.AttachmentsState
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if len(st.Items) != 1 {
+		t.Errorf("附件条目数 = %d, 期望 1", len(st.Items))
+	}
+
+	// 非法 serial 必须被拦截。
+	badResp, err := srv.Client().Post(srv.URL+"/api/attachments/check", "application/json", strings.NewReader(`{"serial":"bad;rm"}`))
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	defer badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("非法序列号状态码 = %d, 期望 400", badResp.StatusCode)
+	}
+
+	// 无设备时更新应返回 409 且 ok=false。
+	updResp, err := srv.Client().Post(srv.URL+"/api/attachments/update", "application/json", strings.NewReader(`{"serial":"","target":"all"}`))
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	defer updResp.Body.Close()
+	if updResp.StatusCode != http.StatusConflict {
+		t.Errorf("无设备更新状态码 = %d, 期望 409", updResp.StatusCode)
 	}
 }

@@ -27,7 +27,29 @@ const (
 	gcmNonceSize = 12
 	// maxSecureChunk 是单帧加密载荷上限（32 KiB），兼顾吞吐与内存占用。
 	maxSecureChunk = 32 * 1024
+	// secureFrameBufSize 是单帧最大编码长度：2B 长度头 + 32KiB 明文 + 16B GCM Tag。
+	secureFrameBufSize = 2 + maxSecureChunk + 16
 )
+
+var secureBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, secureFrameBufSize)
+		return &b
+	},
+}
+
+// NewPSKAEAD 从 32 字节预共享密钥构造可并发复用的 AES-256-GCM AEAD，
+// 避免每条新流握手时重复执行 AES 密钥扩展。
+func NewPSKAEAD(key []byte) (cipher.AEAD, error) {
+	if len(key) != KeySize {
+		return nil, ErrInvalidKey
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
 
 var (
 	ErrAuthFailed   = errors.New("protocol: tunnel authentication failed")
@@ -69,16 +91,24 @@ func makeSeqNonce(seq uint64) [gcmNonceSize]byte {
 //  3. 接收服务端响应：[serverNonce(16)][respNonce(12)][encStatus(1+16)]
 //  4. 用 PSK 验证服务端响应并读取状态字节，双方派生独立上下行密钥，返回加密的 net.Conn。
 func ClientSecureHandshake(conn net.Conn, key []byte, hdr Header) (net.Conn, uint8, error) {
+	aead, err := NewPSKAEAD(key)
+	if err != nil {
+		return nil, 0, err
+	}
+	return ClientSecureHandshakeWithAEAD(conn, key, aead, hdr)
+}
+
+// ClientSecureHandshakeWithAEAD 使用调用方预构建的 PSK AEAD 发起加密握手。
+func ClientSecureHandshakeWithAEAD(conn net.Conn, key []byte, aead cipher.AEAD, hdr Header) (net.Conn, uint8, error) {
 	if len(key) != KeySize {
 		return nil, 0, ErrInvalidKey
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, 0, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, 0, err
+	if aead == nil {
+		var err error
+		aead, err = NewPSKAEAD(key)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 
 	var clientNonce [NonceSize]byte
@@ -146,16 +176,24 @@ func ClientSecureHandshake(conn net.Conn, key []byte, hdr Header) (net.Conn, uin
 // ServerSecureHandshake 服务端解析已读取前 4 字节魔数 "RVTS" 之后的加密握手。
 // 返回解析出的 Header 以及用于在建立目标连接后发送加密状态并升级流的函数。
 func ServerSecureHandshake(conn net.Conn, key []byte) (*Header, func(status uint8) (net.Conn, error), error) {
+	aead, err := NewPSKAEAD(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ServerSecureHandshakeWithAEAD(conn, key, aead)
+}
+
+// ServerSecureHandshakeWithAEAD 使用调用方预构建的 PSK AEAD 解析加密握手。
+func ServerSecureHandshakeWithAEAD(conn net.Conn, key []byte, aead cipher.AEAD) (*Header, func(status uint8) (net.Conn, error), error) {
 	if len(key) != KeySize {
 		return nil, nil, ErrInvalidKey
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, nil, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, nil, err
+	if aead == nil {
+		var err error
+		aead, err = NewPSKAEAD(key)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// 魔数 4 字节已由调用方读出，接下来读 Ver(1) + clientNonce(16) + hdrNonce(12) + cipherLen(2) = 31 字节。
@@ -239,12 +277,11 @@ type SecureConn struct {
 
 	wMu  sync.Mutex
 	wSeq uint64
-	wBuf []byte
 
-	rMu   sync.Mutex
-	rSeq  uint64
-	rBuf  []byte
-	rLeft []byte
+	rMu    sync.Mutex
+	rSeq   uint64
+	rBufBp *[]byte
+	rLeft  []byte
 }
 
 func newSecureConn(conn net.Conn, writeKey, readKey []byte) (*SecureConn, error) {
@@ -271,10 +308,14 @@ func newSecureConn(conn net.Conn, writeKey, readKey []byte) (*SecureConn, error)
 	}, nil
 }
 
-// Write 将明文按上限切块并加密写出。
+// Write 将明文按上限切块并加密写出（按次借用池化缓冲，空闲连接不占用内存）。
 func (c *SecureConn) Write(p []byte) (int, error) {
 	c.wMu.Lock()
 	defer c.wMu.Unlock()
+
+	bp := secureBufPool.Get().(*[]byte)
+	defer secureBufPool.Put(bp)
+	wBuf := *bp
 
 	total := 0
 	for len(p) > 0 {
@@ -286,10 +327,11 @@ func (c *SecureConn) Write(p []byte) (int, error) {
 		c.wSeq++
 
 		need := 2 + len(chunk) + c.wAEAD.Overhead()
-		if cap(c.wBuf) < need {
-			c.wBuf = make([]byte, need)
+		if cap(wBuf) < need {
+			wBuf = make([]byte, need)
+			*bp = wBuf
 		}
-		frame := c.wBuf[:2]
+		frame := wBuf[:2]
 		binary.BigEndian.PutUint16(frame, uint16(len(chunk)))
 		frame = c.wAEAD.Seal(frame, nonce[:], chunk, frame[:2])
 
@@ -302,7 +344,7 @@ func (c *SecureConn) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// Read 解密并读取明文数据。
+// Read 解密并读取明文数据（按次借用池化缓冲，仅在存在未读完残片时暂留）。
 func (c *SecureConn) Read(p []byte) (int, error) {
 	c.rMu.Lock()
 	defer c.rMu.Unlock()
@@ -310,6 +352,10 @@ func (c *SecureConn) Read(p []byte) (int, error) {
 	if len(c.rLeft) > 0 {
 		n := copy(p, c.rLeft)
 		c.rLeft = c.rLeft[n:]
+		if len(c.rLeft) == 0 && c.rBufBp != nil {
+			secureBufPool.Put(c.rBufBp)
+			c.rBufBp = nil
+		}
 		return n, nil
 	}
 
@@ -323,11 +369,15 @@ func (c *SecureConn) Read(p []byte) (int, error) {
 	}
 
 	encLen := plainLen + c.rAEAD.Overhead()
-	if cap(c.rBuf) < encLen {
-		c.rBuf = make([]byte, encLen)
+	bp := secureBufPool.Get().(*[]byte)
+	rBuf := *bp
+	if cap(rBuf) < encLen {
+		rBuf = make([]byte, encLen)
+		*bp = rBuf
 	}
-	enc := c.rBuf[:encLen]
+	enc := rBuf[:encLen]
 	if _, err := io.ReadFull(c.Conn, enc); err != nil {
+		secureBufPool.Put(bp)
 		return 0, err
 	}
 
@@ -336,12 +386,16 @@ func (c *SecureConn) Read(p []byte) (int, error) {
 
 	plain, err := c.rAEAD.Open(enc[:0], nonce[:], enc, lenBuf[:])
 	if err != nil {
+		secureBufPool.Put(bp)
 		return 0, ErrSecureFrame
 	}
 
 	n := copy(p, plain)
 	if n < len(plain) {
+		c.rBufBp = bp
 		c.rLeft = plain[n:]
+	} else {
+		secureBufPool.Put(bp)
 	}
 	return n, nil
 }

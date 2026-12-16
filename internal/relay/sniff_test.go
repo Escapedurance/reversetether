@@ -40,3 +40,27 @@ func TestSniffRealClientHello(t *testing.T) {
 		}
 	}
 }
+
+func TestSniffPrefixFastExitForBinaryProtocol(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	payload := []byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07}
+	go func() {
+		_, _ = c1.Write(payload)
+		// 保持连接打开，模拟等待服务端回包的二进制协议（如游戏登录）。
+		time.Sleep(2 * time.Second)
+	}()
+
+	start := time.Now()
+	got := sniffPrefix(c2)
+	elapsed := time.Since(start)
+
+	if string(got) != string(payload) {
+		t.Fatalf("sniffPrefix 返回 %x, 期望 %x", got, payload)
+	}
+	if elapsed >= 300*time.Millisecond {
+		t.Fatalf("非 TLS/HTTP 协议不应等待 sniffWait 超时，实际耗时 %v", elapsed)
+	}
+}

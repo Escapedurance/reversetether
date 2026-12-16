@@ -212,3 +212,27 @@ func TestShouldPreferDoT(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveDNSBlocksHTTPSAndSVCBWhenQUICDisabled(t *testing.T) {
+	srv := NewServerWithOptions(Options{UpstreamDNS: "223.5.5.5", AllowQUIC: false})
+	for _, qt := range []uint16{dnsTypeAAAA, dnsTypeSVCB, dnsTypeHTTPS} {
+		q := dnsTestQuery("play.googleapis.com", qt)
+		resp := srv.resolveDNS(q)
+		if len(resp) < 12 {
+			t.Fatalf("qtype=%d 应返回有效 NODATA 报文", qt)
+		}
+		if rcode := resp[3] & 0x0f; rcode != 0 {
+			t.Errorf("qtype=%d rcode=%d, want 0", qt, rcode)
+		}
+		if an := binary.BigEndian.Uint16(resp[6:8]); an != 0 {
+			t.Errorf("qtype=%d ancount=%d, want 0", qt, an)
+		}
+	}
+
+	if shouldReturnNoData(dnsTestQuery("play.googleapis.com", dnsTypeHTTPS), true) {
+		t.Error("允许 QUIC 时不应拦截 HTTPS(65) 记录")
+	}
+	if !shouldReturnNoData(dnsTestQuery("play.googleapis.com", dnsTypeAAAA), true) {
+		t.Error("允许 QUIC 时仍应拦截 AAAA(28) 记录")
+	}
+}

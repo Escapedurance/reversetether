@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,8 +54,6 @@ type socksUDPConn struct {
 	mu     sync.Mutex
 	left   []byte // 上次读多出来的字节（Read 的 n 可能小于数据报长度）
 	closed bool
-
-	readDeadline time.Time
 }
 
 // dialUDPSOCKS5 与上游代理建立 UDP 关联，返回一条可读写的「伪连接」。
@@ -214,7 +211,7 @@ func readSOCKSReply(r io.Reader) (socksReply, error) {
 	return out, nil
 }
 
-// Read 读取一个数据报并剥掉 SOCKS5 头。
+// Read 读取一个数据报并剥掉 SOCKS5 头（复用池化缓冲避免每包 64KiB 分配）。
 func (c *socksUDPConn) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	if len(c.left) > 0 {
@@ -225,7 +222,10 @@ func (c *socksUDPConn) Read(p []byte) (int, error) {
 	}
 	c.mu.Unlock()
 
-	buf := make([]byte, 65535)
+	bp := udpBufPool.Get().(*[]byte)
+	defer udpBufPool.Put(bp)
+	buf := *bp
+
 	n, err := c.udp.Read(buf)
 	if err != nil {
 		return 0, err
@@ -274,11 +274,20 @@ func stripSOCKS5UDPHeader(b []byte) ([]byte, error) {
 	return b[i:], nil
 }
 
-// Write 发送一个数据报（自动加上预置的 SOCKS5 头）。
+// Write 发送一个数据报（自动加上预置的 SOCKS5 头，复用池化缓冲减少每包分配）。
 func (c *socksUDPConn) Write(p []byte) (int, error) {
-	pkt := make([]byte, 0, len(c.head)+len(p))
-	pkt = append(pkt, c.head...)
-	pkt = append(pkt, p...)
+	need := len(c.head) + len(p)
+	bp := udpBufPool.Get().(*[]byte)
+	defer udpBufPool.Put(bp)
+	buf := *bp
+	var pkt []byte
+	if cap(buf) >= need {
+		pkt = buf[:need]
+	} else {
+		pkt = make([]byte, need)
+	}
+	copy(pkt, c.head)
+	copy(pkt[len(c.head):], p)
 	if _, err := c.udp.Write(pkt); err != nil {
 		return 0, err
 	}
@@ -302,17 +311,11 @@ func (c *socksUDPConn) LocalAddr() net.Addr  { return c.ctrl.LocalAddr() }
 func (c *socksUDPConn) RemoteAddr() net.Addr { return c.ctrl.RemoteAddr() }
 
 func (c *socksUDPConn) SetDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.readDeadline = t
-	c.mu.Unlock()
 	_ = c.ctrl.SetDeadline(t)
 	return c.udp.SetDeadline(t)
 }
 
 func (c *socksUDPConn) SetReadDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.readDeadline = t
-	c.mu.Unlock()
 	return c.udp.SetReadDeadline(t)
 }
 
@@ -328,7 +331,7 @@ func (c *socksUDPConn) SetWriteDeadline(t time.Time) error {
 //
 // RVT_UDP_DIRECT=1 可强制恢复旧行为（全部直连），用于对比排查。
 func (s *Server) dialUDP(target string) (net.Conn, string) {
-	if up := s.Upstream(); up != "" && os.Getenv("RVT_UDP_DIRECT") == "" {
+	if up := s.Upstream(); up != "" && !s.udpDirect {
 		conn, err := dialUDPSOCKS5(up, target, udpAssociateTimeout)
 		if err == nil {
 			return conn, "代理(" + up + ")"

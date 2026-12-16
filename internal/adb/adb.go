@@ -1230,6 +1230,8 @@ func (c *Client) CleanupRootRoutes(tunName string) {
 			"  $IP route flush table $2 2>/dev/null; "+
 			"  $IP -6 route flush table $2 2>/dev/null; "+
 			"done; "+
+			"while $IP rule del priority 490 to 10.66.1.0/24 lookup main 2>/dev/null; do :; done; "+
+			"$IP link del rvteth0 2>/dev/null; "+
 			"$IP link del %s 2>/dev/null; true",
 		tunName)
 	_, _ = c.RunRoot(cmd)

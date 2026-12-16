@@ -3,6 +3,7 @@
 package tuncore
 
 import (
+	"crypto/cipher"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -199,6 +200,20 @@ type Forwarder struct {
 	Dialer    net.Dialer
 	Stats     *Stats
 	Logf      func(format string, args ...any)
+
+	authOnce sync.Once
+	authAEAD cipher.AEAD
+}
+
+func (f *Forwarder) pskAEAD() cipher.AEAD {
+	f.authOnce.Do(func() {
+		if len(f.AuthKey) == protocol.KeySize {
+			if aead, err := protocol.NewPSKAEAD(f.AuthKey); err == nil {
+				f.authAEAD = aead
+			}
+		}
+	})
+	return f.authAEAD
 }
 
 // Install 在协议栈上注册 TCP 与 UDP 转发器。
@@ -340,7 +355,7 @@ func (f *Forwarder) DialTunnel(hdr protocol.Header) (net.Conn, error) {
 
 	var status byte
 	if len(f.AuthKey) == protocol.KeySize {
-		secConn, st, err := protocol.ClientSecureHandshake(conn, f.AuthKey, hdr)
+		secConn, st, err := protocol.ClientSecureHandshakeWithAEAD(conn, f.AuthKey, f.pskAEAD(), hdr)
 		if err != nil {
 			conn.Close()
 			return nil, err
@@ -382,15 +397,15 @@ func PipeBothWays(a, b net.Conn) {
 	go func() {
 		defer wg.Done()
 		bp := copyBufPool.Get().(*[]byte)
+		defer copyBufPool.Put(bp)
 		_, _ = io.CopyBuffer(a, b, *bp)
-		copyBufPool.Put(bp)
 		CloseWrite(a)
 	}()
 	go func() {
 		defer wg.Done()
 		bp := copyBufPool.Get().(*[]byte)
+		defer copyBufPool.Put(bp)
 		_, _ = io.CopyBuffer(b, a, *bp)
-		copyBufPool.Put(bp)
 		CloseWrite(b)
 	}()
 	wg.Wait()
@@ -468,6 +483,14 @@ func (c CounterConn) Write(p []byte) (int, error) {
 		c.Up.Add(int64(n))
 	}
 	return n, err
+}
+
+// CloseWrite 透传半关闭，避免嵌入 net.Conn 接口吞掉底层连接的 CloseWrite。
+func (c CounterConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return c.Conn.Close()
 }
 
 // Checksum 计算 RFC 1071 的 Internet 校验和。

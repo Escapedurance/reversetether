@@ -79,6 +79,13 @@ func (c *dnsCache) reset() {
 	c.mu.Unlock()
 }
 
+func (c *dnsCache) len() int {
+	c.mu.RLock()
+	n := len(c.m)
+	c.mu.RUnlock()
+	return n
+}
+
 // put 写入一条应答。成功应答缓存 5 分钟，失败应答只缓存 5 秒，
 // 避免把一次临时故障固化成一小时的不可用。
 //
@@ -280,6 +287,11 @@ var udpDNSPool = sync.Pool{
 	},
 }
 
+// tcpFallbackDelay 是 UDP 未能及时回包时补发 TCP 53 的等待时间。
+// 正常网络下 UDP 几毫秒即可返回，延迟 150ms 补发 TCP 可省掉绝大部分无效 TCP 握手，
+// 同时在 UDP 53 被限速的校园网/企业网下仍能快速由 TCP 兜底。
+const tcpFallbackDelay = 150 * time.Millisecond
+
 func (s *Server) plainQuery(query []byte) ([]byte, error) {
 	servers := s.dnsServers()
 	if len(servers) == 0 {
@@ -296,19 +308,55 @@ func (s *Server) plainQuery(query []byte) ([]byte, error) {
 	ch := make(chan result, len(servers)*2)
 	for _, srv := range servers {
 		go func(server string) {
-			resp, err := queryTCP(ctx, server, query, 2500*time.Millisecond)
-			ch <- result{resp, err}
-		}(srv)
-		go func(server string) {
 			resp, err := queryUDP(ctx, server, query, 2*time.Second)
 			ch <- result{resp, err}
 		}(srv)
 	}
 
+	tcpStarted := false
+	startTCP := func() {
+		if tcpStarted {
+			return
+		}
+		tcpStarted = true
+		for _, srv := range servers {
+			go func(server string) {
+				resp, err := queryTCP(ctx, server, query, 2500*time.Millisecond)
+				ch <- result{resp, err}
+			}(srv)
+		}
+	}
+
+	timer := time.NewTimer(tcpFallbackDelay)
+	defer timer.Stop()
+
+	udpDone := 0
 	total := len(servers) * 2
 	var lastErr error
-	for i := 0; i < total; i++ {
+	for received := 0; received < total; {
+		if !tcpStarted {
+			select {
+			case r := <-ch:
+				received++
+				udpDone++
+				if r.err == nil && len(r.resp) >= 12 {
+					return r.resp, nil
+				}
+				if r.err != nil {
+					lastErr = r.err
+				}
+				// 全部 UDP 都已失败，不必再等 150ms，立刻拉起 TCP。
+				if udpDone == len(servers) {
+					startTCP()
+				}
+			case <-timer.C:
+				startTCP()
+			}
+			continue
+		}
+
 		r := <-ch
+		received++
 		if r.err == nil && len(r.resp) >= 12 {
 			return r.resp, nil
 		}
