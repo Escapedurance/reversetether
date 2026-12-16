@@ -1,0 +1,45 @@
+version: "2"
+
+run:
+  timeout: 3m
+
+linters:
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - nestif
+    - gocyclo
+    - gocritic
+    - misspell
+  settings:
+    nestif:
+      min-complexity: 6
+    gocyclo:
+      min-complexity: 25
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (net.Conn).SetDeadline
+        - (net.Conn).SetReadDeadline
+        - (net.Conn).SetWriteDeadline
+        - (*net.TCPConn).SetKeepAlive
+        - (*net.TCPConn).SetKeepAlivePeriod
+        - (*os.File).Close
+        - (*os.File).Chmod
+        - os.Remove
+        - io.Copy
+        - io.CopyBuffer
+  exclusions:
+    paths:
+      - legacy/
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gocyclo
+          - nestif
