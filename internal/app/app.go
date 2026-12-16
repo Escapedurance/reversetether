@@ -34,17 +34,6 @@ const (
 
 	// tunIPv4 是手机侧虚拟网卡的 IPv4 地址。
 	tunIPv4 = "10.66.0.1"
-	// tunIPv6 是手机侧虚拟网卡的 IPv6 地址。
-	tunIPv6 = "fd66::1"
-
-	// deviceAgentName 是设备端独立程序在设备上的文件名。
-	deviceAgentName = "rvtdev"
-	// deviceTunName 是 root 模式创建的 tun 网卡名。
-	deviceTunName = "rvtutun"
-	// deviceAgentLog 是设备端程序在设备上的日志文件路径。
-	deviceAgentLog = "/data/local/tmp/rvtdev.log"
-	// deviceAgentKeyFile 是每次会话临时下发给设备端的密钥文件路径（rvtdev 读取后立即销毁）。
-	deviceAgentKeyFile = "/data/local/tmp/rvtdev.key"
 
 	// apkPackage 是手机端 App 的包名。
 	//
@@ -82,12 +71,7 @@ var (
 	apkPollTries  = 15                     // 轮询次数（首次授权要等用户点确定）
 	apkStopGap    = 600 * time.Millisecond // force-stop 后等旧实例退干净
 
-	// root 模式启动后的存活探测节奏与可注入查找函数（便于单测覆盖）。
-	rootPollEvery       = 250 * time.Millisecond
-	rootPollTries       = 8
-	rootStopGap         = 200 * time.Millisecond
-	findDeviceAgentFunc = findDeviceAgent
-	findAPKFunc         = findAPKFile
+	findAPKFunc = findAPKFile
 )
 
 // Manager 管理共享会话的生命周期。
@@ -112,6 +96,9 @@ type Manager struct {
 	// 每次刷新都跑 pm list packages 太浪费，一台设备只查一次，插拔后重查。
 	apkInstalled map[string]bool
 	apkChecked   map[string]bool
+
+	// attachments 缓存每台设备的附件版本检查结果（键为设备序列号）。
+	attachments map[string]api.AttachmentsState
 
 	// 速率采样用的上一次累计值。
 	lastBytesUp   int64
@@ -219,6 +206,7 @@ func New() *Manager {
 		portListening:   probeTCP,
 		apkInstalled:    map[string]bool{},
 		apkChecked:      map[string]bool{},
+		attachments:     map[string]api.AttachmentsState{},
 		cfg: api.Config{
 			Mode:    api.ModeAPK,
 			Port:    DefaultTunnelPort,
@@ -305,6 +293,7 @@ func (m *Manager) refreshDevices() ([]adb.Device, error) {
 		m.mu.Lock()
 		m.apkChecked = map[string]bool{}
 		m.detailTries = map[string]int{}
+		m.attachments = map[string]api.AttachmentsState{}
 		m.mu.Unlock()
 	}
 
@@ -404,6 +393,12 @@ func (m *Manager) refreshDevices() ([]adb.Device, error) {
 		}
 	}
 	m.mu.Unlock()
+
+	for _, d := range list {
+		if d.Ready() {
+			m.ensureAttachmentsChecked(d)
+		}
+	}
 	return list, nil
 }
 
@@ -588,6 +583,7 @@ func (m *Manager) ForceRefreshDevices() []adb.Device {
 		}
 	}
 	m.detailTries = map[string]int{}
+	m.attachments = map[string]api.AttachmentsState{}
 	// 清空已缓存的设备详情列表，使 RefreshDevices 重新执行 Snapshot（含 HasRoot）。
 	m.devices = nil
 	m.mu.Unlock()
@@ -699,20 +695,11 @@ func (m *Manager) AvailableModes() []api.ModeInfo {
 			Name:      "App 模式（免 Root）",
 			Summary:   "通过手机端 VpnService App 建立全隧道，所有 App 与 UDP/QUIC 流量全部走电脑，飞行模式可用，无需 Root。",
 			Available: false,
-			NeedsRoot: false,
-		},
-		{
-			ID:        api.ModeRoot,
-			Name:      "Root 模式（免安装）",
-			Summary:   "设备端以 Root 权限运行独立程序建立全隧道，无需安装 App，并启用 AES-256-GCM 双向加密认证。",
-			Available: false,
-			NeedsRoot: true,
 		},
 	}
 
 	if _, err := adb.FindAdb(); err != nil {
 		infos[0].Unavailable = err.Error()
-		infos[1].Unavailable = err.Error()
 		return infos
 	}
 
@@ -728,10 +715,6 @@ func (m *Manager) AvailableModes() []api.ModeInfo {
 			infos[0].Available = true
 			infos[0].Unavailable = ""
 		}
-		if d.Rooted {
-			infos[1].Available = true
-			infos[1].Unavailable = ""
-		}
 	}
 
 	if !infos[0].Available {
@@ -742,16 +725,6 @@ func (m *Manager) AvailableModes() []api.ModeInfo {
 			infos[0].Unavailable = "设备尚未就绪（未授权或 offline），请在手机上允许 USB 调试"
 		default:
 			infos[0].Unavailable = "设备未安装手机端 App，且本地未找到 rvt-tether.apk"
-		}
-	}
-	if !infos[1].Available {
-		switch {
-		case len(devices) == 0:
-			infos[1].Unavailable = "未检测到设备，请先用 USB 连接手机并开启 USB 调试"
-		case readyCount == 0:
-			infos[1].Unavailable = "设备尚未就绪（未授权或 offline），请在手机上允许 USB 调试"
-		default:
-			infos[1].Unavailable = "设备未 Root，无法使用 Root 模式（请改用 App 模式）"
 		}
 	}
 
@@ -812,10 +785,8 @@ func (m *Manager) Start(req api.StartRequest) error {
 	switch cfg.Mode {
 	case api.ModeAPK:
 		sess, err = m.startAPKMode(cfg)
-	case api.ModeRoot:
-		sess, err = m.startRootMode(cfg)
 	default:
-		err = fmt.Errorf("未知模式 %q（仅支持 apk / root）", cfg.Mode)
+		err = fmt.Errorf("未知模式 %q（仅支持 apk）", cfg.Mode)
 	}
 	if err != nil {
 		m.mu.Lock()
@@ -912,13 +883,6 @@ func (m *Manager) CleanupStaleProxy() (string, error) {
 		// 给系统一点时间撤销 VPN 路由。
 		time.Sleep(300 * time.Millisecond)
 	}
-	// 同理，若上次停在 root 全隧道且异常退出，rvtdev 进程和策略路由可能残留在手机上。
-	if client.HasRoot() && client.RootProcessRunning(deviceAgentName) {
-		m.hub.Warn("检测到上次退出残留的 root 隧道进程 %s，正在自动清理并恢复手机路由...", deviceAgentName)
-		client.KillRoot(deviceAgentName)
-		time.Sleep(rootStopGap)
-		client.CleanupRootRoutes(deviceTunName)
-	}
 
 	// 读取也可能失败，失败要重试；只有明确读到「确实没设置」才跳过。
 	var cur string
@@ -1006,6 +970,7 @@ func (m *Manager) State() api.State {
 
 		ADBError:      adbErr,
 		ADBRestarting: adbRestarting,
+		Attachments:   m.cachedAttachments(cfg.Serial),
 	}
 
 	if sess != nil {
@@ -1024,7 +989,6 @@ func (m *Manager) State() api.State {
 		if state.Devices[i].Serial == cfg.Serial {
 			d := state.Devices[i]
 			state.Device = &d
-			state.Rooted = d.Rooted
 			break
 		}
 	}
@@ -1070,7 +1034,6 @@ func toDeviceInfos(list []adb.Device) []api.DeviceInfo {
 			Model:   d.Model,
 			Android: d.Android,
 			ABI:     d.ABI,
-			Rooted:  d.Rooted,
 			Ready:   d.Ready(),
 		})
 	}
@@ -1078,11 +1041,8 @@ func toDeviceInfos(list []adb.Device) []api.DeviceInfo {
 }
 
 func modeName(m api.Mode) string {
-	switch m {
-	case api.ModeAPK:
+	if m == api.ModeAPK {
 		return "App 模式"
-	case api.ModeRoot:
-		return "Root 模式"
 	}
 	return string(m)
 }

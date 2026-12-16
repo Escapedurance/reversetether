@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useBackend } from './hooks/useBackend';
 import { useRateHistory } from './hooks/useRateHistory';
-import { StatusBar } from './components/StatusBar';
 import { DeviceCard } from './components/DeviceCard';
-import { ModeSelector } from './components/ModeSelector';
 import { StatsPanel } from './components/StatsPanel';
 import { LogPanel } from './components/LogPanel';
 import { SettingsPanel } from './components/SettingsPanel';
-import type { Config, Mode } from './types';
+import { formatDuration } from './format';
+import type { Config } from './types';
+
+type Tab = 'overview' | 'logs' | 'settings';
 
 const DEFAULT_CONFIG: Config = {
   mode: 'apk',
@@ -17,26 +18,15 @@ const DEFAULT_CONFIG: Config = {
   serial: '',
 };
 
-/** 顶部分段控件用的短名称；长名称留给模式卡，避免顶栏被撑开。 */
-const MODE_LABEL: Record<Mode, string> = {
-  apk: 'App 模式',
-  root: 'Root 模式',
-};
-
 export default function App() {
   const backend = useBackend();
   const { state } = backend;
 
-  const [mode, setMode] = useState<Mode>('apk');
-  const [modeTouched, setModeTouched] = useState(false);
+  const [tab, setTab] = useState<Tab>('overview');
   const [serial, setSerial] = useState('');
 
-  // 后端配置到达后同步默认值；用户手动改过模式后不再覆盖。
-  // 序列号在「尚未选中」或「之前选中的设备已离线」时跟随后端当前选中的设备，
-  // 避免拔掉旧手机换新手机后前端仍带着旧序列号发 /api/start 导致 409。
   useEffect(() => {
     if (!state) return;
-    if (!modeTouched) setMode(state.config.mode === 'root' ? 'root' : 'apk');
     const list = state.devices ?? [];
     setSerial((prev) => {
       if (prev === '' || !list.some((d) => d.serial === prev)) {
@@ -44,12 +34,12 @@ export default function App() {
       }
       return prev;
     });
-  }, [state, modeTouched]);
+  }, [state]);
 
   const config = useMemo<Config>(() => {
     const base = state?.config ?? DEFAULT_CONFIG;
-    return { ...base, mode, serial };
-  }, [state, mode, serial]);
+    return { ...base, mode: 'apk', serial };
+  }, [state, serial]);
 
   const device = useMemo(() => {
     if (!state) return null;
@@ -63,27 +53,21 @@ export default function App() {
 
   const samples = useRateHistory(state?.stats);
 
-  const handleModeChange = useCallback((next: Mode) => {
-    setModeTouched(true);
-    setMode(next);
-  }, []);
-
   const handleToggle = useCallback(() => {
     if (backend.busy) return;
     if (state?.running) {
-      void backend.doStop({ mode });
+      void backend.doStop({ mode: 'apk' });
       return;
     }
     void backend.doStart({
-      mode,
+      mode: 'apk',
       port: config.port,
       dns: config.dns,
       waitSec: config.waitSec,
       serial: config.serial,
     });
-  }, [backend, config, mode, state?.running]);
+  }, [backend, config, state?.running]);
 
-  // Ctrl+Enter 快速连接/断开；输入框里不劫持按键。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.key !== 'Enter') return;
@@ -101,7 +85,7 @@ export default function App() {
     (next: Config) => {
       setSerial(next.serial);
       void backend.doSaveConfig({
-        mode: next.mode,
+        mode: 'apk',
         port: next.port,
         dns: next.dns,
         waitSec: next.waitSec,
@@ -113,179 +97,242 @@ export default function App() {
 
   const modeInfos = state?.available ?? [];
   const apkInfo = modeInfos.find((m) => m.id === 'apk');
-  const rootInfo = modeInfos.find((m) => m.id === 'root');
   const apkDisabled = !apkInfo || !apkInfo.available;
-  const rootDisabled = !rootInfo || !rootInfo.available;
 
-  // 当前所选模式不可用而另一种模式可用时，自动切换到可用模式。
-  useEffect(() => {
-    if (mode === 'root' && rootDisabled && !apkDisabled) {
-      setModeTouched(false);
-      setMode('apk');
-    } else if (mode === 'apk' && apkDisabled && !rootDisabled) {
-      setModeTouched(false);
-      setMode('root');
-    }
-  }, [mode, apkDisabled, rootDisabled]);
+  const running = state?.running ?? false;
+  const link = running ? state?.linkStatus : undefined;
+  const errorLogCount = useMemo(
+    () => backend.logs.reduce((n, e) => (e.level === 'error' ? n + 1 : n), 0),
+    [backend.logs],
+  );
+  const streamText =
+    backend.stream === 'open'
+      ? '服务已连接'
+      : backend.stream === 'retrying'
+        ? '重连中…'
+        : '连接中…';
 
-  const modeOptions = [
-    {
-      id: 'apk' as Mode,
-      label: MODE_LABEL.apk,
-      disabled: apkDisabled,
-      title: apkDisabled ? (apkInfo?.unavailable ?? 'App 模式不可用') : undefined,
-    },
-    {
-      id: 'root' as Mode,
-      label: MODE_LABEL.root,
-      disabled: rootDisabled,
-      title: rootDisabled ? (rootInfo?.unavailable ?? 'Root 模式不可用') : undefined,
-    },
-  ];
-
-  const link = state?.running ? state.linkStatus : undefined;
+  const heroDesc = running
+    ? link?.message || `正在通过 App 全隧道转发手机流量 · 已运行 ${formatDuration(state?.uptimeSecs ?? 0)}`
+    : device?.ready
+      ? `已检测到 ${device.model || device.serial}，免 Root 全量接管，随时可一键开启共享`
+      : apkInfo?.unavailable || '请用 USB 数据线连接手机并开启「USB 调试」';
 
   return (
-    <div className="app">
-      <StatusBar
-        running={state?.running ?? false}
-        busy={backend.busy}
-        mode={mode}
-        modeOptions={modeOptions}
-        onModeChange={handleModeChange}
-        onToggle={handleToggle}
-        stream={backend.stream}
-        version={state?.version ?? ''}
-      />
-
-      <main className="layout">
-        {backend.apiError && (
-          <div className="alert alert-error" role="alert">
-            <span className="alert-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <path d="m15 9-6 6M9 9l6 6" />
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="sidebar-top">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+                <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                <circle cx="12" cy="20" r="1.2" fill="currentColor" />
               </svg>
             </span>
+            <div>
+              <h1 className="brand-title">反向网络共享</h1>
+              <div className="brand-sub">
+                <span className={`dot-live ${backend.stream}`} />
+                <span>{streamText}</span>
+              </div>
+            </div>
+          </div>
+
+          <nav className="nav" aria-label="主导航">
+            <button
+              type="button"
+              className={`nav-item${tab === 'overview' ? ' active' : ''}`}
+              onClick={() => setTab('overview')}
+            >
+              <span className="nav-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                </svg>
+                <span>总览控制台</span>
+              </span>
+              {running && <span className="tag tag-ok">运行中</span>}
+            </button>
+
+            <button
+              type="button"
+              className={`nav-item${tab === 'logs' ? ' active' : ''}`}
+              onClick={() => setTab('logs')}
+            >
+              <span className="nav-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M4 6h16M4 12h16M4 18h10" />
+                </svg>
+                <span>实时日志</span>
+              </span>
+              <span className={`nav-count${errorLogCount > 0 ? ' nav-count-err' : ''}`}>
+                {backend.logs.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={`nav-item${tab === 'settings' ? ' active' : ''}`}
+              onClick={() => setTab('settings')}
+            >
+              <span className="nav-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+                </svg>
+                <span>偏好设置</span>
+              </span>
+            </button>
+          </nav>
+        </div>
+
+        <div className="sidebar-foot">
+          <div className="mini-device">
+            <div className="mini-device-head">
+              <span>当前设备</span>
+              <span className={`tag ${device?.ready ? 'tag-ok' : 'tag-muted'}`}>
+                {device?.ready ? '已就绪' : '未连接'}
+              </span>
+            </div>
+            <div className="mini-device-name">
+              {device ? device.model || device.serial : '等待 USB 接入'}
+            </div>
+            {device && (
+              <div className="mini-device-meta">
+                <span>Android {device.android || '—'}</span>
+                <span>·</span>
+                <span className="mono">{device.abi || '—'}</span>
+              </div>
+            )}
+          </div>
+          <div className="sidebar-ver">
+            <span>App 全隧道</span>
+            <span>{state?.version ? `v${state.version}` : ''}</span>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main">
+        {backend.apiError && (
+          <div className="alert alert-error" role="alert">
             <div className="alert-body">
               <strong>操作失败</strong>
               <span>{backend.apiError}</span>
             </div>
             <button type="button" className="btn btn-ghost" onClick={backend.clearApiError}>
-              知道了
+              关闭
             </button>
           </div>
         )}
 
         {backend.adbError && (
           <div className="alert alert-error" role="alert">
-            <span className="alert-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <path d="m15 9-6 6M9 9l6 6" />
-              </svg>
-            </span>
             <div className="alert-body">
-              <strong>adb 无法通信{backend.adbRestarting ? '（正在自动重启）' : ''}</strong>
-              <span>
-                {backend.adbError}
-                {backend.adbRestarting
-                  ? '：程序正在重启 adb 服务端，请稍候几秒。'
-                  : '：问题在电脑上而不是手机上，请关闭占用 adb 的其他工具（Android Studio、模拟器等）后重试。'}
-              </span>
+              <strong>adb 异常{backend.adbRestarting ? '（自动重启中）' : ''}</strong>
+              <span>{backend.adbError}</span>
             </div>
           </div>
         )}
 
         {backend.lastError && backend.lastError !== backend.apiError && (
           <div className="alert alert-warn" role="alert">
-            <span className="alert-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
-                <path d="M12 9v4M12 17h.01" />
-              </svg>
-            </span>
             <div className="alert-body">
-              <strong>后端错误</strong>
+              <strong>提示</strong>
               <span>{backend.lastError}</span>
             </div>
           </div>
         )}
 
-        {link && !link.ok && (
+        {link && !link.ok && link.message && (
           <div className="alert alert-warn" role="alert">
-            <span className="alert-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
-                <path d="M12 9v4M12 17h.01" />
-              </svg>
-            </span>
             <div className="alert-body">
-              <strong>手机网络已中断</strong>
+              <strong>链路异常</strong>
               <span>{link.message}</span>
             </div>
           </div>
         )}
 
-        {link && link.ok && (
-          <div className="alert alert-success" role="status">
-            <span className="alert-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M20 6 9 17l-5-5" />
-              </svg>
-            </span>
-            <div className="alert-body">
-              <strong>共享正常</strong>
-              <span>{link.message}</span>
+        {tab === 'overview' && (
+          <>
+            <section className={`hero${running ? ' hero-connected' : ''}`}>
+              <div className="hero-left">
+                <div className={`hero-orb ${backend.busy ? 'busy' : running ? 'on' : ''}`}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2v10" />
+                    <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+                  </svg>
+                </div>
+                <div className="hero-info">
+                  <div className="hero-status-row">
+                    <h2 className="hero-heading">
+                      {backend.busy ? '正在切换状态…' : running ? '网络共享已开启' : '网络共享未开启'}
+                    </h2>
+                    <span className={`tag ${running ? 'tag-ok' : 'tag-muted'}`}>
+                      App 模式 · 免 Root
+                    </span>
+                  </div>
+                  <p className="hero-desc">{heroDesc}</p>
+                </div>
+              </div>
+
+              <div className="hero-right">
+                <button
+                  type="button"
+                  className={running ? 'btn btn-danger btn-lg' : 'btn btn-primary btn-lg'}
+                  onClick={handleToggle}
+                  disabled={backend.busy || (!running && apkDisabled)}
+                  title={!running && apkDisabled ? apkInfo?.unavailable : '快捷键：Ctrl + Enter'}
+                >
+                  {backend.busy ? '处理中…' : running ? '断开共享' : '连接共享'}
+                </button>
+              </div>
+            </section>
+
+            <div className="bento">
+              <div className="bento-col">
+                <DeviceCard
+                  device={device}
+                  devices={state?.devices ?? []}
+                  selectedSerial={serial}
+                  onSelectSerial={setSerial}
+                  onRefresh={backend.refreshDevices}
+                  attachments={state?.attachments}
+                  running={running}
+                  busy={backend.busy}
+                  onCheckAttachments={backend.doCheckAttachments}
+                  onUpdateAttachments={backend.doUpdateAttachments}
+                  adbError={backend.adbError}
+                  adbRestarting={backend.adbRestarting}
+                />
+              </div>
+
+              <StatsPanel
+                stats={state?.stats}
+                samples={samples}
+                uptimeSecs={state?.uptimeSecs ?? 0}
+                running={running}
+              />
             </div>
-          </div>
+          </>
         )}
 
-        <div className="grid-2">
-          <DeviceCard
-            device={device}
+        {tab === 'logs' && <LogPanel logs={backend.logs} />}
+
+        {tab === 'settings' && (
+          <SettingsPanel
+            config={config}
             devices={state?.devices ?? []}
-            selectedSerial={serial}
-            onSelectSerial={setSerial}
-            onRefresh={() => void backend.refreshDevices()}
-            adbError={backend.adbError}
-            adbRestarting={backend.adbRestarting}
+            busy={backend.busy}
+            autoStart={state?.autoStart ?? false}
+            autoStartStale={state?.autoStartStale ?? false}
+            onSave={handleSave}
+            onToggleAutoStart={(enabled) => void backend.doSetAutoStart(enabled)}
           />
-          <StatsPanel
-            stats={state?.stats}
-            samples={samples}
-            uptimeSecs={state?.uptimeSecs ?? 0}
-            running={state?.running ?? false}
-          />
-        </div>
-
-        <ModeSelector
-          mode={mode}
-          infos={modeInfos}
-          onSelect={handleModeChange}
-          disabled={backend.busy || (state?.running ?? false)}
-        />
-
-        <SettingsPanel
-          config={config}
-          devices={state?.devices ?? []}
-          busy={backend.busy}
-          autoStart={state?.autoStart ?? false}
-          autoStartStale={state?.autoStartStale ?? false}
-          onSave={handleSave}
-          onToggleAutoStart={(enabled) => void backend.doSetAutoStart(enabled)}
-        />
-
-        <LogPanel logs={backend.logs} />
-
-        <footer className="footer">
-          <span>反向网络共享 {state?.version ? `v${state.version}` : ''}</span>
-          <span>
-            {apkInfo?.available === false ? `App 模式不可用：${apkInfo.unavailable}` : null}
-            {apkInfo?.available === false && rootInfo?.available === false ? ' · ' : null}
-            {rootInfo?.available === false ? `Root 模式不可用：${rootInfo.unavailable}` : null}
-          </span>
-        </footer>
+        )}
       </main>
     </div>
   );

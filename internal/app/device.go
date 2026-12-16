@@ -34,14 +34,6 @@ type device interface {
 
 	// 设备内执行。
 	Shell(args ...string) (string, error)
-	Push(local, remote string) error
-	Chmod(remote string, mode string) error
-	HasRoot() bool
-	ClearRootCache()
-	StartRootBackground(command, logFile string) (string, error)
-	RootProcessRunning(name string) bool
-	CleanupRootRoutes(tunName string)
-	Prop(name string) string
 
 	// 端口反转。
 	Reverse(port int) error
@@ -62,7 +54,6 @@ type device interface {
 	ForceStopPackage(pkg string)
 	ForceStopPackageChecked(pkg string) error
 	APKTunnelUp(pkg string) bool
-	KillRoot(pattern string)
 
 	// 网络可达性。
 	HasDefaultNetwork() bool

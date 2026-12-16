@@ -84,7 +84,7 @@ func TestConfigRoundTrip(t *testing.T) {
 		t.Errorf("默认端口 = %d，期望 %d", def.Port, DefaultTunnelPort)
 	}
 
-	want := api.Config{Mode: api.ModeRoot, Port: 40000, DNS: "1.1.1.1", WaitSec: 30}
+	want := api.Config{Mode: api.ModeAPK, Port: 40000, DNS: "1.1.1.1", WaitSec: 30}
 	m.SetConfig(want)
 	if got := m.Config(); got != want {
 		t.Errorf("配置 = %+v，期望 %+v", got, want)
@@ -145,11 +145,11 @@ func TestHasSerial(t *testing.T) {
 // 不能断言代理模式的状态：它取决于本机是否有 adb，测试环境不保证。
 func TestAvailableModesWithoutDevice(t *testing.T) {
 	infos := New().AvailableModes()
-	if len(infos) != 2 {
-		t.Fatalf("模式数量 = %d，期望 2", len(infos))
+	if len(infos) != 1 {
+		t.Fatalf("模式数量 = %d，期望 1", len(infos))
 	}
 
-	for _, want := range []api.Mode{api.ModeAPK, api.ModeRoot} {
+	for _, want := range []api.Mode{api.ModeAPK} {
 		var found *api.ModeInfo
 		for i := range infos {
 			if infos[i].ID == want {

@@ -60,12 +60,12 @@ export function RateChart({ samples, width = 560, height = 190 }: Props) {
     >
       <defs>
         <linearGradient id={gradUp} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(56,189,248,0.36)" />
-          <stop offset="100%" stopColor="rgba(56,189,248,0.02)" />
+          <stop offset="0%" stopColor="rgba(2,132,199,0.28)" />
+          <stop offset="100%" stopColor="rgba(2,132,199,0.01)" />
         </linearGradient>
         <linearGradient id={gradDown} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(34,197,94,0.36)" />
-          <stop offset="100%" stopColor="rgba(34,197,94,0.02)" />
+          <stop offset="0%" stopColor="rgba(5,150,105,0.28)" />
+          <stop offset="100%" stopColor="rgba(5,150,105,0.01)" />
         </linearGradient>
       </defs>
 
@@ -92,8 +92,20 @@ export function RateChart({ samples, width = 560, height = 190 }: Props) {
         <>
           <path d={areaPath('up')} fill={`url(#${gradUp})`} />
           <path d={areaPath('down')} fill={`url(#${gradDown})`} />
-          <path d={linePath('up')} className="chart-line chart-line-up" fill="none" />
-          <path d={linePath('down')} className="chart-line chart-line-down" fill="none" />
+          <path d={linePath('up')} className="chart-line chart-line-up" fill="none" vectorEffect="non-scaling-stroke" />
+          <path d={linePath('down')} className="chart-line chart-line-down" fill="none" vectorEffect="non-scaling-stroke" />
+          <circle
+            cx={xOf(samples.length - 1)}
+            cy={yOf(samples[samples.length - 1].up)}
+            r={3.2}
+            className="chart-dot chart-dot-up"
+          />
+          <circle
+            cx={xOf(samples.length - 1)}
+            cy={yOf(samples[samples.length - 1].down)}
+            r={3.2}
+            className="chart-dot chart-dot-down"
+          />
         </>
       )}
 
@@ -109,8 +121,13 @@ export function RateChart({ samples, width = 560, height = 190 }: Props) {
       )}
 
       <text x={PADDING.left} y={height - 5} className="chart-label">
-        最近 {samples.length} 个采样点
+        最近 {samples.length} 秒
       </text>
+      {hasTraffic && (
+        <text x={PADDING.left + innerW} y={height - 5} className="chart-label" textAnchor="end">
+          峰值 {formatRate(max)}
+        </text>
+      )}
     </svg>
   );
 }

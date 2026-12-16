@@ -109,6 +109,10 @@ func TestStartAPKSuccess(t *testing.T) {
 	if !sess.apk {
 		t.Error("会话没有标记为 apk 模式，停止时会去杀不存在的 root 进程")
 	}
+	link := sess.LinkStatus()
+	if !link.OK || link.Message == "" {
+		t.Errorf("启动成功后初始链路状态异常: %+v", link)
+	}
 
 	// 中继要真在监听：接口探测端口存活就是看这个。
 	waitDial(t, fmt.Sprintf("127.0.0.1:%d", port), time.Second)

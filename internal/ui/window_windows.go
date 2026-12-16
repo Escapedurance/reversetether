@@ -7,11 +7,47 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
 )
+
+var (
+	modDwmapi            = syscall.NewLazyDLL("dwmapi.dll")
+	procDwmSetWindowAttr = modDwmapi.NewProc("DwmSetWindowAttribute")
+)
+
+const (
+	dwmwaUseImmersiveDarkMode = 20
+	dwmwaWindowCornerPref     = 33
+	dwmwaBorderColor          = 34
+	dwmwaCaptionColor         = 35
+	dwmwaTextColor            = 36
+)
+
+// applyWarmTitleBar 将 Windows 11 原生标题栏与边框着色为柔和浅暖米白 (#F6F3EC)，
+// 与 WebView2 内的浅暖磨砂界面融为一体；旧版 Windows 不支持的属性会静默忽略。
+func applyWarmTitleBar(hwnd uintptr) {
+	if hwnd == 0 || procDwmSetWindowAttr.Find() != nil {
+		return
+	}
+	setAttr := func(attr uint32, val uint32) {
+		_, _, _ = procDwmSetWindowAttr.Call(
+			hwnd,
+			uintptr(attr),
+			uintptr(unsafe.Pointer(&val)),
+			unsafe.Sizeof(val),
+		)
+	}
+	// COLORREF 格式为 0x00BBGGRR
+	setAttr(dwmwaUseImmersiveDarkMode, 0)  // 浅色按钮/图标
+	setAttr(dwmwaWindowCornerPref, 2)      // DWMWCP_ROUND
+	setAttr(dwmwaCaptionColor, 0x00ECF3F6) // #F6F3EC 浅暖米白
+	setAttr(dwmwaTextColor, 0x0017191C)    // #1C1917 深暖炭
+	setAttr(dwmwaBorderColor, 0x00D3DFE5)  // #E5DFD3 柔和暖灰边框
+}
 
 // dataPath 返回 WebView2 的用户数据目录。
 //
@@ -63,11 +99,13 @@ func openWebView2(opt Options) error {
 	}
 	defer w.Destroy()
 
-	w.SetSize(opt.Width, opt.Height, webview2.HintFixed)
+	w.SetSize(960, 640, webview2.HintMin)
+	w.SetSize(opt.Width, opt.Height, webview2.HintNone)
+	applyWarmTitleBar(uintptr(w.Window()))
 
 	// 托盘图标：有了它，关闭按钮才敢改成「隐藏到托盘」。
 	// 挂不上就什么都不改，关门即退出，不会出现「程序还在跑却找不到入口」。
-	trayErr := startTray(uintptr(w.Window()))
+	trayErr := startTray(uintptr(w.Window()), opt.StartHidden)
 	trayReady := trayErr == nil
 	if !trayReady {
 		fmt.Fprintf(os.Stderr, "托盘图标不可用，关闭窗口将直接退出: %v\n", trayErr)
@@ -101,7 +139,7 @@ func settleHidden(raw unsafe.Pointer) {
 		if r, _, _ := procIsWindowVisible.Call(hwnd); r == 0 {
 			continue
 		}
-		hideToTray()
+		requestHideToTray()
 		return
 	}
 	// 三秒都没见到窗口可见：可能是 WebView2 初始化格外慢，

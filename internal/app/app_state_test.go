@@ -57,15 +57,15 @@ func TestStateBeforeAnythingHappened(t *testing.T) {
 	if st.ServerTime.IsZero() {
 		t.Error("ServerTime 不能是零值：前端靠它判断后端是否还活着")
 	}
-	if len(st.Available) != 2 {
-		t.Fatalf("应当返回两种模式，实际 %d 个", len(st.Available))
+	if len(st.Available) != 1 {
+		t.Fatalf("应当返回一种模式，实际 %d 个", len(st.Available))
 	}
 	// 没设备时全隧道必须不可用，且原因要能指导用户下一步。
-	if st.Available[1].Available {
+	if st.Available[0].Available {
 		t.Error("没有设备时全隧道不应标为可用")
 	}
-	if !strings.Contains(st.Available[1].Unavailable, "未检测到设备") {
-		t.Errorf("不可用原因不够具体: %q", st.Available[1].Unavailable)
+	if !strings.Contains(st.Available[0].Unavailable, "未检测到设备") {
+		t.Errorf("不可用原因不够具体: %q", st.Available[0].Unavailable)
 	}
 }
 
@@ -83,9 +83,6 @@ func TestStateResolvesSelectedDevice(t *testing.T) {
 	}
 	if st.Device.Serial != "fake-1" {
 		t.Errorf("选中设备 = %q，期望 fake-1", st.Device.Serial)
-	}
-	if !st.Rooted {
-		t.Error("Rooted 应当跟选中设备一致")
 	}
 	if st.Config.Serial != "fake-1" {
 		t.Errorf("Config.Serial 没同步选中设备，实际 %q", st.Config.Serial)
@@ -198,18 +195,15 @@ func TestStateTunnelAvailability(t *testing.T) {
 	offline.State = "offline" // 连着但没授权 USB 调试
 
 	cases := []struct {
-		name     string
-		device   *adb.Device
-		rooted   bool
-		hasAPK   bool
-		wantAPK  bool
-		wantRoot bool
-		wantMsg  string
+		name    string
+		device  *adb.Device
+		hasAPK  bool
+		wantAPK bool
+		wantMsg string
 	}{
-		{name: "有 root 无 App", rooted: true, wantAPK: false, wantRoot: true},
-		{name: "没 root 但装了 App", hasAPK: true, wantAPK: true, wantRoot: false, wantMsg: "未 Root"},
-		{name: "有 root 且装了 App", rooted: true, hasAPK: true, wantAPK: true, wantRoot: true},
-		{name: "设备未就绪", device: &offline, wantAPK: false, wantRoot: false, wantMsg: "设备尚未就绪"},
+		{name: "未装 App 且无本地包", hasAPK: false, wantAPK: false, wantMsg: "未安装手机端 App"},
+		{name: "已装 App", hasAPK: true, wantAPK: true},
+		{name: "设备未就绪", device: &offline, wantAPK: false, wantMsg: "设备尚未就绪"},
 	}
 
 	origFindAPK := findAPKFunc
@@ -219,7 +213,6 @@ func TestStateTunnelAvailability(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			d := detailedDevice("fake-1")
-			d.Rooted = c.rooted
 			if c.device != nil {
 				d = *c.device
 			}
@@ -229,14 +222,11 @@ func TestStateTunnelAvailability(t *testing.T) {
 			if got := st.Available[0].Available; got != c.wantAPK {
 				t.Errorf("App 模式可用性 = %v，期望 %v（原因 %q）", got, c.wantAPK, st.Available[0].Unavailable)
 			}
-			if got := st.Available[1].Available; got != c.wantRoot {
-				t.Errorf("Root 模式可用性 = %v，期望 %v（原因 %q）", got, c.wantRoot, st.Available[1].Unavailable)
+			if c.wantMsg != "" && !strings.Contains(st.Available[0].Unavailable, c.wantMsg) {
+				t.Errorf("不可用原因 = %q，期望包含 %q", st.Available[0].Unavailable, c.wantMsg)
 			}
-			if c.wantMsg != "" && !strings.Contains(st.Available[1].Unavailable, c.wantMsg) {
-				t.Errorf("Root 不可用原因 = %q，期望包含 %q", st.Available[1].Unavailable, c.wantMsg)
-			}
-			if c.wantRoot && st.Available[1].Unavailable != "" {
-				t.Errorf("可用时不该带原因，实际 %q", st.Available[1].Unavailable)
+			if c.wantAPK && st.Available[0].Unavailable != "" {
+				t.Errorf("可用时不该带原因，实际 %q", st.Available[0].Unavailable)
 			}
 		})
 	}

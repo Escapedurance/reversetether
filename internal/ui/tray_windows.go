@@ -33,6 +33,8 @@ const (
 
 	// trayMessage 是托盘图标往隐藏窗口投递鼠标事件的私有消息号。
 	trayMessage = wmApp + 1
+	// trayHideMsg 用于从后台协程安全地把「隐藏到托盘」切回 UI 线程执行。
+	trayHideMsg = wmApp + 2
 
 	swShow = 5
 
@@ -158,14 +160,15 @@ type trayState struct {
 }
 
 // startTray 创建托盘图标，并把主窗口的关闭按钮改成「隐藏」。
+// silentStart 为 true（如开机自启 -hidden）时静默收进托盘，不弹首次隐藏气泡。
 //
 // 失败时保持原行为（关窗口就退出），不会让用户点了 X 之后程序还在却找不到入口。
-func startTray(owner uintptr) error {
+func startTray(owner uintptr, silentStart bool) error {
 	if owner == 0 {
 		return fmt.Errorf("主窗口句柄为空")
 	}
 
-	t := &trayState{owner: owner}
+	t := &trayState{owner: owner, hiddenTip: silentStart}
 	t.trayProc = syscall.NewCallback(t.trayWindowProc)
 	t.ownerProc = syscall.NewCallback(t.ownerWindowProc)
 
@@ -276,10 +279,10 @@ func (t *trayState) hide() {
 	t.balloon("已收进托盘", "双击托盘图标打开界面，右键可退出。")
 }
 
-// hideToTray 把主窗口收进托盘；托盘没建起来时什么都不做。
-func hideToTray() {
-	if activeTray != nil {
-		activeTray.hide()
+// requestHideToTray 线程安全地请求 UI 线程把主窗口收进托盘。
+func requestHideToTray() {
+	if activeTray != nil && activeTray.hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(activeTray.hwnd, trayHideMsg, 0, 0)
 	}
 }
 
@@ -389,6 +392,9 @@ func (t *trayState) trayWindowProc(hwnd, msg, wp, lp uintptr) uintptr {
 		case wmRButtonUp, wmContextMenu:
 			t.menu()
 		}
+		return 0
+	case trayHideMsg:
+		t.hide()
 		return 0
 	case wmClose:
 		t.quit()

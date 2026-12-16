@@ -1,11 +1,13 @@
 import type {
   ApiResponse,
+  AttachmentsState,
   ConfigRequest,
   DeviceInfo,
   LogEntry,
   StartRequest,
   State,
   StopRequest,
+  UpdateAttachmentRequest,
 } from './types';
 
 // 前端与 API 同源部署（同一个端口），因此这里使用绝对路径的相对形式。
@@ -120,4 +122,15 @@ export function saveConfig(req: ConfigRequest): Promise<ApiResponse> {
 /** 开关开机自启。写的是 HKCU 的启动项，不需要管理员权限。 */
 export function setAutoStart(enabled: boolean): Promise<ApiResponse> {
   return callWithOk('/autostart', { enabled });
+}
+
+export function checkAttachments(serial: string): Promise<AttachmentsState> {
+  return jsonFetch<AttachmentsState>('/attachments/check', {
+    method: 'POST',
+    body: JSON.stringify({ serial }),
+  });
+}
+
+export function updateAttachments(req: UpdateAttachmentRequest): Promise<ApiResponse> {
+  return callWithOk('/attachments/update', req);
 }

@@ -29,6 +29,7 @@ type fakeDevice struct {
 	rootStartErr    error
 	rootDieOnStart  bool
 	rootLogOut      string
+	lastRootCmd     string
 	installAPKErr   error
 
 	// noPhysicalNet 模拟飞行模式且没有 WiFi：手机侧没有任何物理网络，
@@ -64,6 +65,8 @@ type fakeDevice struct {
 	// snapshot 覆盖 Snapshot 的返回值；snapshotSet 为 false 时用 devices[0] 的默认值。
 	snapshot    adb.DeviceSnapshot
 	snapshotSet bool
+
+	shellFn func(args ...string) (string, error)
 
 	calls []string
 }
@@ -175,10 +178,15 @@ func (f *fakeDevice) WaitForDevice(seconds int, onStep func(string)) error {
 
 func (f *fakeDevice) Shell(args ...string) (string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("Shell")
-	if len(args) > 0 && args[0] == "tail" && f.rootLogOut != "" {
-		return f.rootLogOut, nil
+	fn := f.shellFn
+	rootLog := f.rootLogOut
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(args...)
+	}
+	if len(args) > 0 && args[0] == "tail" && rootLog != "" {
+		return rootLog, nil
 	}
 	return "", nil
 }
@@ -213,6 +221,7 @@ func (f *fakeDevice) StartRootBackground(command, logFile string) (string, error
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("StartRootBackground")
+	f.lastRootCmd = command
 	if f.rootStartErr != nil {
 		return "su: permission denied", f.rootStartErr
 	}
@@ -450,9 +459,9 @@ func TestNormalizeStartRequest(t *testing.T) {
 
 	// 显式指定时不能被默认值覆盖。
 	cfg = normalizeStartRequest(api.StartRequest{
-		Mode: api.ModeRoot, Port: 45678, WaitSec: 12, Serial: "abc",
+		Mode: api.ModeAPK, Port: 45678, WaitSec: 12, Serial: "abc",
 	})
-	if cfg.Mode != api.ModeRoot || cfg.Port != 45678 || cfg.WaitSec != 12 || cfg.Serial != "abc" {
+	if cfg.Mode != api.ModeAPK || cfg.Port != 45678 || cfg.WaitSec != 12 || cfg.Serial != "abc" {
 		t.Errorf("显式配置被改写: %+v", cfg)
 	}
 }

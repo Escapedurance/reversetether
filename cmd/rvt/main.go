@@ -2,11 +2,11 @@
 //
 // 它在电脑上运行，负责：
 //   - 检测并等待 Android 设备接入
-//   - 按所选模式建立共享通道（代理模式 / 全隧道模式）
+//   - 按所选模式建立全隧道共享通道（App 模式 / Root 加密模式）
 //   - 通过内嵌的 WebView2 窗口展示操作界面
 //
-// 手机端在代理模式下无需安装任何东西；全隧道模式需要设备已 root，
-// 但同样不需要安装 APK。
+// App 模式无需 Root（通过手机端 VpnService 接管全部流量）；
+// Root 模式免装 App，经一次性 256-bit 密钥启用 AES-256-GCM 双向认证加密。
 //
 // Windows 上以 GUI 子系统编译（-H=windowsgui），双击运行不会弹出控制台窗口，
 // 因此所有错误都通过系统消息框告知用户。
@@ -16,6 +16,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"net"
@@ -67,12 +68,18 @@ func main() {
 		single  = flag.Bool("no-guard", false, "单进程模式：不启动守护，进程退出即结束")
 		dev     = flag.Bool("dev", false, "开发热更新模式：桌面窗口内自动热重载前后端")
 		uiPort  = flag.Int("ui-port", 5173, "开发热更新模式下的界面服务端口")
+		showVer = flag.Bool("version", false, "输出版本号后退出")
 
 		autoStarted     = flag.Bool("autostart", false, "内部使用：由开机启动项拉起")
 		enableAutostart = flag.Bool("enable-autostart", false, "写入开机自启项后退出")
 		dropAutostart   = flag.Bool("disable-autostart", false, "删除开机自启项后退出")
 	)
 	flag.Parse()
+
+	if *showVer {
+		fmt.Printf("rvt %s\n", app.Version)
+		return
+	}
 
 	if *guard {
 		runGuard()
@@ -243,6 +250,8 @@ func main() {
 	// 定期刷新设备列表，让界面上的 root 状态与设备信息保持新鲜。
 	// 频率刻意压低：每次刷新都要起 adb 进程，
 	// 部分机型/线材的 ADB 通道本身脆弱，调用太密集反而会掉线。
+	pollCtx, cancelPoll := context.WithCancel(context.Background())
+	defer cancelPoll()
 	go func() {
 		// 先把 adb 服务端单独起起来。否则第一条真正的命令会一边拉起
 		// daemon 一边执行，很容易拿到 "error: closed"；而且 daemon 启动时
@@ -257,7 +266,12 @@ func main() {
 
 		ticker := time.NewTicker(8 * time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+			}
 			before := len(mgr.Devices())
 			// PollDevices 会在「连续多轮一台设备都没有」时重启 adb 服务端，
 			// 覆盖「服务端卡住、永远列不出设备」这种假离线。

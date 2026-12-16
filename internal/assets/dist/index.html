@@ -3,19 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light" />
     <title>反向网络共享</title>
     <!--
-      启动骨架：内联深色玻璃态样式，WebView2 启动到 React 挂载前无缝衔接，无白屏闪烁。
+      启动骨架：柔和浅暖磨砂底色，WebView2 启动到 React 挂载前无缝衔接，无闪烁。
     -->
     <style>
       html,
       body {
         margin: 0;
         height: 100%;
-        background: #0f172a;
-        color: #f8fafc;
-        font-family: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+        background: #f6f3ec;
+        color: #1c1917;
+        font-family: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui,
+          sans-serif;
       }
       #root {
         height: 100%;
@@ -28,28 +29,27 @@
         justify-content: center;
         gap: 14px;
         background:
-          radial-gradient(circle at 15% 10%, rgba(34, 197, 94, 0.12), transparent 40%),
-          radial-gradient(circle at 85% 15%, rgba(56, 189, 248, 0.1), transparent 38%),
-          #0f172a;
+          radial-gradient(circle at 18% 12%, rgba(13, 148, 136, 0.1), transparent 42%),
+          radial-gradient(circle at 82% 18%, rgba(2, 132, 199, 0.08), transparent 40%),
+          #f6f3ec;
       }
       .boot-mark {
-        width: 44px;
-        height: 44px;
-        border-radius: 12px;
-        background: linear-gradient(135deg, rgba(34, 197, 94, 0.25), rgba(56, 189, 248, 0.22));
-        border: 1px solid rgba(34, 197, 94, 0.45);
-        box-shadow: 0 0 24px rgba(34, 197, 94, 0.22);
-        animation: boot-pulse 1.5s ease-in-out infinite;
+        width: 46px;
+        height: 46px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, #059669, #0284c7);
+        box-shadow: 0 10px 24px rgba(5, 150, 105, 0.24);
+        animation: boot-pulse 1.6s ease-in-out infinite;
       }
       .boot-text {
-        font-size: 15px;
+        font-size: 16px;
         font-weight: 700;
-        letter-spacing: 0.03em;
-        color: #f8fafc;
+        letter-spacing: 0.02em;
+        color: #1c1917;
       }
       .boot-hint {
-        font-size: 12px;
-        color: #94a3b8;
+        font-size: 12.5px;
+        color: #78716c;
       }
       @keyframes boot-pulse {
         0%,
@@ -58,8 +58,8 @@
           transform: scale(1);
         }
         50% {
-          opacity: 0.65;
-          transform: scale(0.96);
+          opacity: 0.72;
+          transform: scale(0.95);
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -68,15 +68,15 @@
         }
       }
     </style>
-    <script type="module" crossorigin src="./assets/index-pqcbrv_o.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DIkWuuJq.css">
+    <script type="module" crossorigin src="./assets/index-B1qCgQuy.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-B5T_7xFx.css">
   </head>
   <body>
     <div id="root">
       <div class="boot">
         <div class="boot-mark"></div>
         <div class="boot-text">反向网络共享</div>
-        <div class="boot-hint">正在连接本地控制服务…</div>
+        <div class="boot-hint">正在连接本地安全控制服务…</div>
       </div>
     </div>
   </body>

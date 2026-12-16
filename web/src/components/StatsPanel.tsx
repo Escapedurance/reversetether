@@ -13,81 +13,94 @@ interface Props {
 export function StatsPanel({ stats, samples, uptimeSecs, running }: Props) {
   const s = stats;
 
-  // 未连接时铺九个 0 只会让人以为程序坏了，改成一句可执行的引导。
-  if (!running) {
-    return (
-      <section className="card stats-card">
-        <div className="card-head">
-          <h2 className="card-title">流量统计</h2>
-          <span className="card-note">运行时长 00s</span>
-        </div>
-        <div className="empty-state">
-          <span className="empty-title">尚未开始转发</span>
-          <span className="empty-text">
-            点击右上角「连接共享」后，手机的流量会在这里显示为上行 / 下行速率与累计字节数。
-          </span>
-        </div>
-      </section>
-    );
-  }
-
   return (
     <section className="card stats-card">
       <div className="card-head">
-        <h2 className="card-title">流量统计</h2>
-        <span className="card-note">运行时长 {formatDuration(uptimeSecs)}</span>
+        <h2 className="card-title">实时流量监控</h2>
+        <span className="card-note">
+          {running ? `已运行 ${formatDuration(uptimeSecs)}` : '待机中'}
+        </span>
       </div>
 
-      <div className="stat-grid">
-        <div className="stat">
-          <span className="stat-label">上行累计</span>
-          <span className="stat-value">{formatBytes(s?.bytesUp ?? 0)}</span>
+      {!running ? (
+        <div className="idle-banner">
+          <div className="idle-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+            </svg>
+          </div>
+          <div className="idle-title">准备就绪，尚未开始转发</div>
+          <div className="idle-desc">
+            确认左侧设备已就绪后，点击上方「连接共享」即可将电脑网络经 USB 全量共享给手机，实时速率与曲线将在此展示。
+          </div>
+          <div className="idle-kbd">
+            快捷键 <kbd>Ctrl</kbd> + <kbd>Enter</kbd> 一键启停
+          </div>
         </div>
-        <div className="stat">
-          <span className="stat-label">下行累计</span>
-          <span className="stat-value">{formatBytes(s?.bytesDown ?? 0)}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-label">上行速率</span>
-          <span className="stat-value stat-up">{formatRate(s?.upSpeed ?? 0)}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-label">下行速率</span>
-          <span className="stat-value stat-down">{formatRate(s?.downSpeed ?? 0)}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-label">活动连接</span>
-          <span className="stat-value">{s?.active ?? 0}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-label">累计连接</span>
-          <span className="stat-value">{s?.total ?? 0}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-label">失败次数</span>
-          <span className={s && s.failures > 0 ? 'stat-value stat-bad' : 'stat-value'}>
-            {s?.failures ?? 0}
-          </span>
-        </div>
-        <div className="stat">
-          <span className="stat-label">TCP / UDP 活动</span>
-          <span className="stat-value">
-            {s?.tcpActive ?? 0} / {s?.udpActive ?? 0}
-          </span>
-        </div>
-      </div>
+      ) : (
+        <>
+          <div className="speed-duo">
+            <div className="speed-box speed-box-up">
+              <div className="speed-label">
+                <span className="speed-dir">
+                  <span className="dir-arrow dir-up" aria-hidden="true">↑</span>
+                  上行速率
+                </span>
+              </div>
+              <div className="speed-value speed-up">{formatRate(s?.upSpeed ?? 0)}</div>
+              <div className="speed-total mono">累计 {formatBytes(s?.bytesUp ?? 0)}</div>
+            </div>
+            <div className="speed-box speed-box-down">
+              <div className="speed-label">
+                <span className="speed-dir">
+                  <span className="dir-arrow dir-down" aria-hidden="true">↓</span>
+                  下行速率
+                </span>
+              </div>
+              <div className="speed-value speed-down">{formatRate(s?.downSpeed ?? 0)}</div>
+              <div className="speed-total mono">累计 {formatBytes(s?.bytesDown ?? 0)}</div>
+            </div>
+          </div>
 
-      <div className="chart-wrap">
-        <div className="chart-legend">
-          <span className="legend-item">
-            <i className="legend-swatch legend-up" /> 上行
-          </span>
-          <span className="legend-item">
-            <i className="legend-swatch legend-down" /> 下行
-          </span>
-        </div>
-        <RateChart samples={samples} />
-      </div>
+          <div className="stat-strip">
+            <div className="stat-mini">
+              <span className="stat-mini-label">活动连接</span>
+              <span className="stat-mini-val">{s?.active ?? 0}</span>
+            </div>
+            <div className="stat-mini">
+              <span className="stat-mini-label">累计连接</span>
+              <span className="stat-mini-val">{s?.total ?? 0}</span>
+            </div>
+            <div className="stat-mini">
+              <span className="stat-mini-label">TCP / UDP</span>
+              <span className="stat-mini-val">
+                {s?.tcpActive ?? 0} / {s?.udpActive ?? 0}
+              </span>
+            </div>
+            <div className="stat-mini">
+              <span className="stat-mini-label">失败次数</span>
+              <span className={`stat-mini-val${s && s.failures > 0 ? ' bad' : ''}`}>
+                {s?.failures ?? 0}
+              </span>
+            </div>
+          </div>
+
+          <div className="chart-wrap">
+            <div className="chart-legend">
+              <span>速率趋势</span>
+              <div className="chart-legend-items">
+                <span className="legend-item">
+                  <i className="legend-swatch legend-up" /> 上行
+                </span>
+                <span className="legend-item">
+                  <i className="legend-swatch legend-down" /> 下行
+                </span>
+              </div>
+            </div>
+            <RateChart samples={samples} />
+          </div>
+        </>
+      )}
     </section>
   );
 }

@@ -1,15 +1,19 @@
-import type { DeviceInfo } from '../types';
+import { memo, useState } from 'react';
+import type { AttachmentInfo, AttachmentsState, DeviceInfo, UpdateAttachmentRequest } from '../types';
 
 interface Props {
   device: DeviceInfo | null;
   devices: DeviceInfo[];
   selectedSerial: string;
   onSelectSerial: (serial: string) => void;
-  onRefresh: () => void;
-  /** 后端最近一次设备枚举失败的原因；空表示枚举正常 */
-  adbError?: string;
-  /** 正在自动重启 adb 服务端 */
-  adbRestarting?: boolean;
+  onRefresh: () => Promise<void> | void;
+  attachments: AttachmentsState | undefined;
+  running: boolean;
+  busy: boolean;
+  onCheckAttachments: (serial: string) => Promise<void> | void;
+  onUpdateAttachments: (req: UpdateAttachmentRequest) => Promise<void> | void;
+  adbError: string;
+  adbRestarting: boolean;
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -80,17 +84,53 @@ function deviceHint(
   return null;
 }
 
-export function DeviceCard({
+const ATTACHMENT_TAG: Record<AttachmentInfo['status'], { label: string; cls: string }> = {
+  latest: { label: '最新', cls: 'tag-ok' },
+  outdated: { label: '需更新', cls: 'tag-warn' },
+  not_installed: { label: '未安装', cls: 'tag-warn' },
+  local_missing: { label: '缺本地文件', cls: 'tag-muted' },
+  no_device: { label: '无设备', cls: 'tag-muted' },
+  unknown: { label: '未知', cls: 'tag-muted' },
+};
+
+export const DeviceCard = memo(function DeviceCard({
   device,
   devices,
   selectedSerial,
   onSelectSerial,
   onRefresh,
-  adbError = '',
-  adbRestarting = false,
+  attachments,
+  running,
+  busy,
+  onCheckAttachments,
+  onUpdateAttachments,
+  adbError,
+  adbRestarting,
 }: Props) {
+  const [refreshing, setRefreshing] = useState(false);
+  const [copied, setCopied] = useState(false);
   const hint = deviceHint(device, adbError, adbRestarting);
   const stateText = device ? STATE_LABEL[device.state.toLowerCase()] ?? device.state : '无设备';
+  const attachmentItems = attachments?.items ?? [];
+  const hasUpdatable = attachmentItems.some((item) => item.canUpdate && !item.upToDate);
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      window.setTimeout(() => setRefreshing(false), 320);
+    }
+  };
+
+  const handleCopySerial = () => {
+    if (!device?.serial || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(device.serial).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    });
+  };
 
   return (
     <section className="card device-card">
@@ -99,7 +139,7 @@ export function DeviceCard({
         <div className="card-actions">
           {devices.length > 1 ? (
             <select
-              className="select"
+              className="select select-compact"
               value={selectedSerial}
               onChange={(e) => onSelectSerial(e.target.value)}
               aria-label="选择设备"
@@ -111,8 +151,26 @@ export function DeviceCard({
               ))}
             </select>
           ) : null}
-          <button type="button" className="btn btn-ghost" onClick={onRefresh}>
-            刷新
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => void handleRefresh()}
+            disabled={refreshing}
+          >
+            <svg
+              className={`icon-sm${refreshing ? ' spin' : ''}`}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+            <span>{refreshing ? '刷新中' : '刷新'}</span>
           </button>
         </div>
       </div>
@@ -121,9 +179,21 @@ export function DeviceCard({
         <>
           <div className="device-model">{device.model || '未知机型'}</div>
           <div className="device-grid">
-            <div className="device-item">
-              <span className="device-item-label">序列号</span>
-              <span className="device-item-value mono">{device.serial}</span>
+            <div className="device-item device-item-full">
+              <div className="device-item-head">
+                <span className="device-item-label">序列号</span>
+                <button
+                  type="button"
+                  className="btn-inline"
+                  onClick={handleCopySerial}
+                  title="复制序列号"
+                >
+                  {copied ? '已复制' : '复制'}
+                </button>
+              </div>
+              <span className="device-item-value mono" title={device.serial}>
+                {device.serial}
+              </span>
             </div>
             <div className="device-item">
               <span className="device-item-label">Android 版本</span>
@@ -133,15 +203,13 @@ export function DeviceCard({
               <span className="device-item-label">ABI</span>
               <span className="device-item-value mono">{device.abi || '—'}</span>
             </div>
-            <div className="device-item device-item-wide">
-              <span className="device-item-label">Root</span>
+            <div className="device-item">
+              <span className="device-item-label">共享模式</span>
               <span className="device-item-value">
-                <span className={device.rooted ? 'tag tag-ok' : 'tag tag-muted'}>
-                  {device.rooted ? '已 Root' : '未 Root'}
-                </span>
+                <span className="tag tag-ok">App 全隧道</span>
               </span>
             </div>
-            <div className="device-item device-item-wide">
+            <div className="device-item">
               <span className="device-item-label">adb 状态</span>
               <span className="device-item-value">
                 <span
@@ -154,6 +222,76 @@ export function DeviceCard({
               </span>
             </div>
           </div>
+
+          {device.ready && (
+            <div className="attach-box">
+              <div className="attach-head">
+                <span className="attach-title">设备端附件</span>
+                <div className="attach-actions">
+                  {onCheckAttachments && (
+                    <button
+                      type="button"
+                      className="btn-inline"
+                      disabled={busy}
+                      onClick={() => void onCheckAttachments(device.serial)}
+                    >
+                      检查更新
+                    </button>
+                  )}
+                  {onUpdateAttachments && hasUpdatable && (
+                    <button
+                      type="button"
+                      className="btn-inline btn-inline-accent"
+                      disabled={busy || running}
+                      title={running ? '请先断开共享后再更新附件' : '将本地最新附件安装/推送到设备'}
+                      onClick={() =>
+                        void onUpdateAttachments({ serial: device.serial, target: 'all' })
+                      }
+                    >
+                      一键更新
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="attach-list">
+                {attachmentItems.map((item) => {
+                  const tag = ATTACHMENT_TAG[item.status] ?? ATTACHMENT_TAG.unknown;
+                  return (
+                    <div key={item.id} className="attach-row">
+                      <div className="attach-row-top">
+                        <span className="attach-name">
+                          {item.name}
+                          {item.localFile ? (
+                            <span className="attach-file mono">{item.localFile}</span>
+                          ) : null}
+                        </span>
+                        <div className="attach-row-right">
+                          <span className={`tag ${tag.cls}`}>{tag.label}</span>
+                          {onUpdateAttachments && item.canUpdate && !item.upToDate && (
+                            <button
+                              type="button"
+                              className="btn-inline btn-inline-accent"
+                              disabled={busy || running}
+                              title={running ? '请先断开共享后再更新' : `更新 ${item.name}`}
+                              onClick={() =>
+                                void onUpdateAttachments({ serial: device.serial, target: 'apk' })
+                              }
+                            >
+                              更新
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="attach-msg" title={item.message}>
+                        {item.message}
+                        {item.remoteVersion ? ` · v${item.remoteVersion}` : ''}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </>
       ) : (
         <div className="device-empty">未检测到已连接的安卓设备</div>
@@ -169,4 +307,4 @@ export function DeviceCard({
       )}
     </section>
   );
-}
+});

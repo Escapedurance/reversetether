@@ -1,7 +1,7 @@
 // 与后端 internal/api/types.go 保持一致的数据契约。
 // 字段名必须完全一致，避免前端静默失效。
 
-export type Mode = 'apk' | 'root';
+export type Mode = 'apk';
 
 export interface ModeInfo {
   id: Mode;
@@ -9,7 +9,6 @@ export interface ModeInfo {
   summary: string;
   available: boolean;
   unavailable: string;
-  needsRoot: boolean;
 }
 
 export interface DeviceInfo {
@@ -18,7 +17,6 @@ export interface DeviceInfo {
   model: string;
   android: string;
   abi: string;
-  rooted: boolean;
   ready: boolean;
 }
 
@@ -51,6 +49,34 @@ export interface LinkStatus {
   checkedAt: string;
 }
 
+export type AttachmentStatus =
+  | 'latest'
+  | 'outdated'
+  | 'not_installed'
+  | 'local_missing'
+  | 'no_device'
+  | 'unknown';
+
+export interface AttachmentInfo {
+  id: 'apk' | string;
+  name: string;
+  status: AttachmentStatus;
+  upToDate: boolean;
+  canUpdate: boolean;
+  localFile?: string;
+  localHash?: string;
+  remoteHash?: string;
+  remoteVersion?: string;
+  message: string;
+}
+
+export interface AttachmentsState {
+  serial?: string;
+  checkedAt?: string;
+  allLatest: boolean;
+  items: AttachmentInfo[];
+}
+
 export interface State {
   running: boolean;
   mode: Mode;
@@ -60,7 +86,6 @@ export interface State {
   config: Config;
   stats: Stats;
   uptimeSecs: number;
-  rooted: boolean;
   lastError: string;
   /** 最近一次设备枚举失败的原因；空表示枚举正常 */
   adbError?: string;
@@ -75,6 +100,8 @@ export interface State {
   autoStartCmd?: string;
   /** 已启用，但指向的不是当前这份 exe（用户移动过程序） */
   autoStartStale?: boolean;
+  /** 当前选中设备的附件版本检查状态 */
+  attachments?: AttachmentsState;
 }
 
 export interface LogEntry {
@@ -110,4 +137,9 @@ export interface ApiResponse {
 
 export interface AutoStartRequest {
   enabled: boolean;
+}
+
+export interface UpdateAttachmentRequest {
+  serial: string;
+  target: 'apk' | 'all';
 }

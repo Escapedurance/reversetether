@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
+  checkAttachments,
   fetchDevices,
   fetchLogs,
   fetchState,
@@ -8,9 +9,19 @@ import {
   setAutoStart,
   start,
   stop,
+  updateAttachments,
 } from '../api';
 import { useEventStream, type StreamEvent, type StreamStatus } from './useEventStream';
-import type { ConfigRequest, DeviceInfo, LogEntry, Mode, StartRequest, StopRequest, State } from '../types';
+import type {
+  ConfigRequest,
+  DeviceInfo,
+  LogEntry,
+  Mode,
+  StartRequest,
+  StopRequest,
+  State,
+  UpdateAttachmentRequest,
+} from '../types';
 
 const MAX_LOG_ROWS = 500;
 
@@ -34,6 +45,8 @@ export interface BackendStore {
   doStop: (req: StopRequest) => Promise<void>;
   doSaveConfig: (req: ConfigRequest) => Promise<void>;
   doSetAutoStart: (enabled: boolean) => Promise<void>;
+  doCheckAttachments: (serial: string) => Promise<void>;
+  doUpdateAttachments: (req: UpdateAttachmentRequest) => Promise<void>;
   clearApiError: () => void;
 }
 
@@ -50,25 +63,35 @@ export function useBackend(): BackendStore {
   // 日志去重：后端 /api/logs 与 SSE 可能送来同一条。
   const seenLogs = useRef<Set<string>>(new Set());
 
-  const pushLog = useCallback((entry: LogEntry) => {
-    const key = `${entry.time}|${entry.level}|${entry.message}`;
-    if (seenLogs.current.has(key)) return;
-    seenLogs.current.add(key);
+  const pushLogs = useCallback((entries: LogEntry[]) => {
+    if (entries.length === 0) return;
+    const fresh: LogEntry[] = [];
+    for (const entry of entries) {
+      const key = `${entry.time}|${entry.level}|${entry.message}`;
+      if (seenLogs.current.has(key)) continue;
+      seenLogs.current.add(key);
+      fresh.push(entry);
+    }
+    if (fresh.length === 0) return;
     if (seenLogs.current.size > MAX_LOG_ROWS * 2) {
       seenLogs.current = new Set(Array.from(seenLogs.current).slice(-MAX_LOG_ROWS));
     }
     setLogs((prev) => {
-      const next = [...prev, entry];
+      const next = [...prev, ...fresh];
       return next.length > MAX_LOG_ROWS ? next.slice(next.length - MAX_LOG_ROWS) : next;
     });
   }, []);
+
+  const pushLog = useCallback((entry: LogEntry) => {
+    pushLogs([entry]);
+  }, [pushLogs]);
 
   const refresh = useCallback(async () => {
     try {
       const next = await fetchState();
       setState(next);
       setApiError('');
-      if (Array.isArray(next.devices) && next.devices.length > 0) {
+      if (Array.isArray(next.devices)) {
         setDevices(next.devices);
       }
     } catch (err) {
@@ -91,18 +114,18 @@ export function useBackend(): BackendStore {
     fetchLogs()
       .then((list) => {
         const entries = Array.isArray(list) ? list : [];
-        entries.forEach(pushLog);
+        pushLogs(entries);
       })
       .catch(() => {
         /* 历史日志拿不到不影响主流程，SSE 会继续补齐 */
       });
-  }, [refresh, refreshDevices, pushLog]);
+  }, [refresh, refreshDevices, pushLogs]);
 
   const handleEvent = useCallback(
     (event: StreamEvent) => {
       if (event.type === 'state') {
         setState(event.data);
-        if (Array.isArray(event.data.devices) && event.data.devices.length > 0) {
+        if (Array.isArray(event.data.devices)) {
           setDevices(event.data.devices);
         }
       } else {
@@ -173,6 +196,22 @@ export function useBackend(): BackendStore {
     [runAction, refresh],
   );
 
+  const doCheckAttachments = useCallback(
+    (serial: string) => runAction(async () => {
+      const next = await checkAttachments(serial);
+      setState((prev) => (prev ? { ...prev, attachments: next } : prev));
+    }),
+    [runAction],
+  );
+
+  const doUpdateAttachments = useCallback(
+    (req: UpdateAttachmentRequest) => runAction(async () => {
+      await updateAttachments(req);
+      await refresh();
+    }),
+    [runAction, refresh],
+  );
+
   return {
     state,
     devices,
@@ -189,6 +228,8 @@ export function useBackend(): BackendStore {
     doStop,
     doSaveConfig,
     doSetAutoStart,
+    doCheckAttachments,
+    doUpdateAttachments,
     clearApiError,
   };
 }
