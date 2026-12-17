@@ -3,6 +3,7 @@ import type {
   AttachmentsState,
   ConfigRequest,
   DeviceInfo,
+  HotspotStatus,
   LogEntry,
   StartRequest,
   State,
@@ -134,3 +135,19 @@ export function checkAttachments(serial: string): Promise<AttachmentsState> {
 export function updateAttachments(req: UpdateAttachmentRequest): Promise<ApiResponse> {
   return callWithOk('/attachments/update', req);
 }
+
+export function fetchHotspot(): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot');
+}
+
+export function startHotspot(ssid: string, password: string): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/start', {
+    method: 'POST',
+    body: JSON.stringify({ ssid, password }),
+  });
+}
+
+export function stopHotspot(): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/stop', { method: 'POST', body: '{}' });
+}
+

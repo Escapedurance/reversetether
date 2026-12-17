@@ -143,3 +143,12 @@ export interface UpdateAttachmentRequest {
   serial: string;
   target: 'apk' | 'all';
 }
+
+export interface HotspotStatus {
+  supported: boolean;
+  running: boolean;
+  ssid: string;
+  clients: number;
+  maxClients: number;
+  error: string;
+}

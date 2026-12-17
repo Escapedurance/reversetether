@@ -176,6 +176,12 @@ type ConfigRequest struct {
 	Serial  string `json:"serial"`
 }
 
+// HotspotStartRequest 的名称与密码同时为空时，沿用系统已保存的热点设置。
+type HotspotStartRequest struct {
+	SSID     string `json:"ssid"`
+	Password string `json:"password"`
+}
+
 // Response 是通用响应包装。
 type Response struct {
 	OK    bool   `json:"ok"`

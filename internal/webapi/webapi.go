@@ -47,6 +47,8 @@ type Server struct {
 	autoStartGet func() (bool, string, bool)
 	autoStartSet func(bool) error
 
+	hotspot *hotspotState
+
 	assets    fs.FS
 	bootID    string
 	authMu    sync.RWMutex
@@ -99,6 +101,9 @@ func New(mgr *app.Manager, assets fs.FS) *Server {
 	mux.HandleFunc("/api/attachments/update", s.handleUpdateAttachments)
 	mux.HandleFunc("/api/logs", s.handleLogs)
 	mux.HandleFunc("/api/autostart", s.handleAutoStart)
+	mux.HandleFunc("/api/hotspot", s.handleHotspot)
+	mux.HandleFunc("/api/hotspot/start", s.handleHotspotStart)
+	mux.HandleFunc("/api/hotspot/stop", s.handleHotspotStop)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	if assets != nil {
 		mux.Handle("/", s.staticHandler())

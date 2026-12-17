@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { Config, DeviceInfo } from '../types';
+import { HotspotCard } from './HotspotCard';
 
 interface Props {
   config: Config;
@@ -182,6 +183,8 @@ export const SettingsPanel = memo(function SettingsPanel({
           </div>
         </form>
       </section>
+
+      <HotspotCard />
 
       <section className="card">
         <div className="card-head">

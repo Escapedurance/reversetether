@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/Escapedurance/reversetether/internal/app"
 	"github.com/Escapedurance/reversetether/internal/assets"
 	"github.com/Escapedurance/reversetether/internal/autostart"
+	"github.com/Escapedurance/reversetether/internal/hotspot"
 	"github.com/Escapedurance/reversetether/internal/ui"
 	"github.com/Escapedurance/reversetether/internal/webapi"
 )
@@ -159,6 +161,16 @@ func main() {
 	// 所有应用立刻断网，而且重启手机也不会好。
 	defer mgr.Stop()
 
+	// 热点是系统级状态，进程退出后不会自行关闭；只收尾由本程序开启的那一次，
+	// 用户在系统设置里自己开的热点不动。
+	var hotspotOwned atomic.Bool
+	stopOwnedHotspot := func() {
+		if hotspotOwned.Swap(false) {
+			_, _ = hotspot.Stop()
+		}
+	}
+	defer stopOwnedHotspot()
+
 	// 单实例控制分两层：
 	//
 	//  1. 命名互斥体——进程一起来就加锁，覆盖「老实例还在启动、端口尚未监听」的
@@ -215,6 +227,20 @@ func main() {
 			return autostart.Disable()
 		},
 	)
+	srv.SetHotspot(webapi.HotspotOps{
+		Query: hotspot.Query,
+		Start: func(c hotspot.Config) (hotspot.Status, error) {
+			st, err := hotspot.Start(c)
+			if err == nil && st.Running {
+				hotspotOwned.Store(true)
+			}
+			return st, err
+		},
+		Stop: func() (hotspot.Status, error) {
+			hotspotOwned.Store(false)
+			return hotspot.Stop()
+		},
+	})
 	actual, err := srv.Listen(*addr)
 	if err != nil {
 		// 占着端口的不是本程序（否则上面就拦住了），换相邻端口继续启动，
@@ -243,6 +269,7 @@ func main() {
 	go func() {
 		<-sig
 		_ = mgr.Stop()
+		stopOwnedHotspot()
 		srv.Close()
 		os.Exit(0)
 	}()
