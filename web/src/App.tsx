@@ -340,11 +340,7 @@ export default function App() {
           </>
         )}
 
-        {tab === 'hotspot' && (
-          <div className="settings-page">
-            <HotspotCard hotspot={hotspot} />
-          </div>
-        )}
+        {tab === 'hotspot' && <HotspotCard hotspot={hotspot} />}
 
         {tab === 'logs' && <LogPanel logs={backend.logs} />}
 

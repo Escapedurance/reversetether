@@ -1438,6 +1438,278 @@ body {
   gap: 8px;
 }
 
+/* ==================== 分享 WiFi：首页快捷卡片 & 独立页 ==================== */
+.hotspot-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  transition: border-color 0.22s var(--ease), background 0.22s var(--ease), box-shadow 0.22s var(--ease);
+}
+
+.hotspot-mini.on {
+  border-color: var(--emerald-border);
+  background: linear-gradient(135deg, rgba(236, 253, 245, 0.72), rgba(255, 254, 252, 0.94));
+}
+
+.hotspot-mini-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hotspot-mini-id {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.hotspot-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--surface);
+  color: var(--text-mute);
+  border: 1px solid var(--line);
+  transition: all 0.22s var(--ease);
+}
+
+.hotspot-badge svg {
+  width: 18px;
+  height: 18px;
+}
+
+.hotspot-badge.on {
+  background: linear-gradient(135deg, #059669, #0284c7);
+  color: #fff;
+  border-color: transparent;
+  box-shadow: 0 6px 14px rgba(5, 150, 105, 0.24);
+}
+
+.hotspot-badge.busy {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: var(--warn-border);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.hotspot-mini-text {
+  min-width: 0;
+}
+
+.hotspot-mini-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hotspot-mini-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hotspot-inline-error {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.hotspot-mini-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.hotspot-mini-hint {
+  font-size: 11.5px;
+  color: var(--text-mute);
+}
+
+.hotspot-link-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 6px;
+  color: var(--lake);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.hotspot-link-btn:hover {
+  background: var(--lake-soft);
+}
+
+/* 独立分享 WiFi 页面 */
+.hotspot-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 920px;
+}
+
+.hotspot-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.hotspot-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+}
+
+.hotspot-metric-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-mute);
+}
+
+.hotspot-metric-val-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.hotspot-metric-val {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hotspot-metric-unit {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-mute);
+}
+
+.hotspot-metric-sub {
+  font-size: 11.5px;
+  color: var(--text-mute);
+}
+
+.hotspot-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.hotspot-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--emerald), var(--lake));
+  transition: width 0.25s var(--ease);
+}
+
+.hotspot-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 20px;
+}
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-counter {
+  font-size: 11px;
+  color: var(--text-mute);
+}
+
+.field-counter.bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input-with-btn {
+  padding-right: 36px;
+}
+
+.input-eye,
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-mute);
+  cursor: pointer;
+  transition: background 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.input-eye {
+  position: absolute;
+  right: 5px;
+}
+
+.input-eye:hover,
+.icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.input-eye svg,
+.icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+@media (max-width: 820px) {
+  .hotspot-metrics,
+  .hotspot-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-orb.on,
+  .hero-orb.busy,
+  .hotspot-badge.busy {
+    animation: none;
+  }
+}
+
 @media (max-width: 1060px) {
   .shell {
     grid-template-columns: 200px minmax(0, 1fr);
