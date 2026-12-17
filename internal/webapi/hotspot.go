@@ -10,7 +10,7 @@ import (
 	"github.com/Escapedurance/reversetether/internal/hotspot"
 )
 
-// 每次查询都要拉起一次 PowerShell，界面轮询时用缓存挡掉重复调用。
+// 界面每 5 秒轮询一次，缓存短时间内的查询结果以减少对系统网络接口的重复访问。
 const hotspotCacheTTL = 3 * time.Second
 
 // HotspotOps 由调用方注入，避免本包绑定具体平台实现。

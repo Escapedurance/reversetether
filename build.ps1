@@ -207,6 +207,30 @@ function Build-Ui {
     Write-Host "    OK: $UiDist"
 }
 
+function Sign-DesktopExe([string]$ExePath) {
+    $thumb = $env:RVT_SIGN_THUMBPRINT
+    $cert = $null
+    if ($thumb) {
+        $cert = Get-Item "Cert:\CurrentUser\My\$thumb" -ErrorAction SilentlyContinue
+        if (-not $cert) {
+            $cert = Get-Item "Cert:\LocalMachine\My\$thumb" -ErrorAction SilentlyContinue
+        }
+    } else {
+        $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
+            Where-Object { $_.Subject -eq "CN=ReverseTether Local Dev" -and $_.NotAfter -gt (Get-Date) } |
+            Select-Object -First 1
+    }
+    if (-not $cert) {
+        Write-Host "    SIGN SKIP: no code-signing cert found (set RVT_SIGN_THUMBPRINT or create CN=ReverseTether Local Dev)" -ForegroundColor Yellow
+        return
+    }
+    $sig = Set-AuthenticodeSignature -FilePath $ExePath -Certificate $cert -HashAlgorithm SHA256
+    if ($sig.Status -eq "NotSigned" -or -not $sig.SignerCertificate) {
+        throw "Failed to sign ${ExePath}: $($sig.Status) - $($sig.StatusMessage)"
+    }
+    Write-Host "    SIGN OK: $($cert.Subject) ($($sig.Status))"
+}
+
 function Build-Desktop {
     if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
         throw "go not found. Install Go 1.27+, or put go.exe under $env:USERPROFILE\bin\gosdk\go\bin."
@@ -226,6 +250,7 @@ function Build-Desktop {
     $ldflags = if ($hostOs -eq "windows") { "-s -w -H=windowsgui" } else { "-s -w" }
     if ($hostOs -eq "windows") { Invoke-Winres }
     Invoke-GoBuild -Ldflags $ldflags -OutPath (Join-Path $Out $exe) -Pkg "./cmd/rvt"
+    if ($hostOs -eq "windows") { Sign-DesktopExe (Join-Path $Out $exe) }
     Write-Host "    OK: $Out\$exe"
     if ($hostOs -eq "windows") { Sync-DeployFile (Join-Path $Out $exe) $exe }
 }
