@@ -28,6 +28,10 @@ import (
 
 const authCookieName = "rvt_token"
 
+// Shutdown 会一直等「已建立但还没发出请求」的连接（浏览器和 Go 客户端都会预建连接），
+// 最长 5 秒。本服务只服务本机，宽限期内没排空就直接强制关闭，不让退出被这类连接拖住。
+const shutdownGrace = 200 * time.Millisecond
+
 // GenerateToken 生成 256-bit 随机十六进制会话令牌。
 func GenerateToken() (string, error) {
 	var b [32]byte
@@ -139,9 +143,11 @@ func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		close(s.done)
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
-	_ = s.srv.Shutdown(ctx)
+	if err := s.srv.Shutdown(ctx); err != nil {
+		_ = s.srv.Close()
+	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
