@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { useHotspot } from '../hooks/useHotspot';
+import type { HotspotBackend } from '../hooks/useHotspot';
 
 const SSID_MAX_BYTES = 32;
 const PASSWORD_MIN = 8;
@@ -14,15 +14,21 @@ function validate(ssid: string, password: string): string {
   return '';
 }
 
-export const HotspotCard = memo(function HotspotCard() {
-  const { status, busy, error, start, stop } = useHotspot();
+interface Props {
+  hotspot: HotspotBackend;
+  compact?: boolean;
+  onOpenFull?: () => void;
+}
+
+export const HotspotCard = memo(function HotspotCard({ hotspot, compact = false, onOpenFull }: Props) {
+  const { status, busy, error, start, stop } = hotspot;
   const [ssid, setSsid] = useState('');
   const [password, setPassword] = useState('');
   const [reveal, setReveal] = useState(false);
 
   const running = status?.running ?? false;
   const supported = status?.supported ?? true;
-  const formError = running ? '' : validate(ssid.trim(), password);
+  const formError = running || compact ? '' : validate(ssid.trim(), password);
   const shownError = formError || error || status?.error || '';
 
   const toggle = () => {
@@ -31,17 +37,24 @@ export const HotspotCard = memo(function HotspotCard() {
       return;
     }
     if (formError) return;
-    void start(ssid.trim(), password);
+    void start(compact ? '' : ssid.trim(), compact ? '' : password);
   };
 
   return (
     <section className="card">
       <div className="card-head">
         <h2 className="card-title">分享 WiFi</h2>
-        {running && status && (
+        {running && status ? (
           <span className="tag tag-ok">
             已连接 {status.clients} / {status.maxClients} 台
           </span>
+        ) : (
+          compact &&
+          onOpenFull && (
+            <button type="button" className="btn btn-ghost" onClick={onOpenFull}>
+              名称与密码
+            </button>
+          )
         )}
       </div>
 
@@ -52,9 +65,13 @@ export const HotspotCard = memo(function HotspotCard() {
           <>
             <div className="settings-switch-row">
               <div className="field">
-                <span className="field-label">把电脑的网络共享给其他设备</span>
+                <span className="field-label">电脑移动热点</span>
                 <span className="field-hint">
-                  {running ? `已开启：网络名称「${status?.ssid ?? ''}」` : '通过电脑的无线网卡开启系统移动热点'}
+                  {running
+                    ? `已开启：${status?.ssid || '系统热点'}`
+                    : status?.ssid
+                      ? `默认名称：${status.ssid}`
+                      : '把电脑的网络通过无线网卡共享给其他设备'}
                 </span>
               </div>
               <button
@@ -70,7 +87,7 @@ export const HotspotCard = memo(function HotspotCard() {
               </button>
             </div>
 
-            {!running && (
+            {!compact && !running && (
               <>
                 <label className="field">
                   <span className="field-label">网络名称</span>

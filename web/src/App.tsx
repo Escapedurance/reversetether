@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useBackend } from './hooks/useBackend';
+import { useHotspot } from './hooks/useHotspot';
 import { useRateHistory } from './hooks/useRateHistory';
 import { DeviceCard } from './components/DeviceCard';
+import { HotspotCard } from './components/HotspotCard';
 import { StatsPanel } from './components/StatsPanel';
 import { LogPanel } from './components/LogPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { formatDuration } from './format';
 import type { Config } from './types';
 
-type Tab = 'overview' | 'logs' | 'settings';
+type Tab = 'overview' | 'hotspot' | 'logs' | 'settings';
 
 const DEFAULT_CONFIG: Config = {
   mode: 'apk',
@@ -20,6 +22,7 @@ const DEFAULT_CONFIG: Config = {
 
 export default function App() {
   const backend = useBackend();
+  const hotspot = useHotspot();
   const { state } = backend;
 
   const [tab, setTab] = useState<Tab>('overview');
@@ -156,6 +159,22 @@ export default function App() {
                 <span>总览控制台</span>
               </span>
               {running && <span className="tag tag-ok">运行中</span>}
+            </button>
+
+            <button
+              type="button"
+              className={`nav-item${tab === 'hotspot' ? ' active' : ''}`}
+              onClick={() => setTab('hotspot')}
+            >
+              <span className="nav-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                  <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                  <circle cx="12" cy="19.5" r="1" fill="currentColor" />
+                </svg>
+                <span>分享 WiFi</span>
+              </span>
+              {hotspot.status?.running && <span className="tag tag-ok">运行中</span>}
             </button>
 
             <button
@@ -308,6 +327,7 @@ export default function App() {
                   adbError={backend.adbError}
                   adbRestarting={backend.adbRestarting}
                 />
+                <HotspotCard hotspot={hotspot} compact onOpenFull={() => setTab('hotspot')} />
               </div>
 
               <StatsPanel
@@ -318,6 +338,12 @@ export default function App() {
               />
             </div>
           </>
+        )}
+
+        {tab === 'hotspot' && (
+          <div className="settings-page">
+            <HotspotCard hotspot={hotspot} />
+          </div>
         )}
 
         {tab === 'logs' && <LogPanel logs={backend.logs} />}
