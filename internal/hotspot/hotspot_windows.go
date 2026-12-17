@@ -54,6 +54,10 @@ var (
 		Data1: 0x00000036, Data2: 0x0000, Data3: 0x0000,
 		Data4: [8]byte{0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46},
 	}
+	iidRadioStatics = windows.GUID{
+		Data1: 0x5fb6a12e, Data2: 0x67cb, Data3: 0x46ae,
+		Data4: [8]byte{0xaa, 0xe9, 0x65, 0x91, 0x9f, 0x86, 0xef, 0xf4},
+	}
 )
 
 type comObj struct {
@@ -366,57 +370,126 @@ func runTetheringOp(mgr *comObj, slot int, label string) (string, error) {
 	return fmt.Sprintf("%s失败：%s", label, operationStatusName(opStatus)), nil
 }
 
+// ensureWiFiRadioOn 检查本机 Wi-Fi 无线电开关：若处于软件关闭状态则通过原生 WinRT Radio 接口自动打开，
+// 返回 true 表示本次确实执行了打开操作，供调用方按需等待驱动就绪。
+func ensureWiFiRadioOn() bool {
+	statics, err := roActivate("Windows.Devices.Radios.Radio", &iidRadioStatics)
+	if err != nil {
+		return false
+	}
+	defer statics.release()
+
+	var asyncOp *comObj
+	hr, _, _ := syscallN(statics.vtbl[6], uintptr(unsafe.Pointer(statics)), uintptr(unsafe.Pointer(&asyncOp)))
+	if int32(hr) < 0 || asyncOp == nil {
+		return false
+	}
+	defer asyncOp.release()
+
+	closeAsync, err := waitAsync(asyncOp)
+	if err != nil {
+		return false
+	}
+	defer closeAsync()
+
+	var list *comObj
+	hr, _, _ = syscallN(asyncOp.vtbl[8], uintptr(unsafe.Pointer(asyncOp)), uintptr(unsafe.Pointer(&list)))
+	if int32(hr) < 0 || list == nil {
+		return false
+	}
+	defer list.release()
+
+	var count uint32
+	hr, _, _ = syscallN(list.vtbl[7], uintptr(unsafe.Pointer(list)), uintptr(unsafe.Pointer(&count)))
+	if int32(hr) < 0 {
+		return false
+	}
+
+	turnedOn := false
+	for i := uint32(0); i < count; i++ {
+		var radio *comObj
+		hr, _, _ = syscallN(list.vtbl[6], uintptr(unsafe.Pointer(list)), uintptr(i), uintptr(unsafe.Pointer(&radio)))
+		if int32(hr) < 0 || radio == nil {
+			continue
+		}
+		var kind, state uint32
+		hrKind, _, _ := syscallN(radio.vtbl[11], uintptr(unsafe.Pointer(radio)), uintptr(unsafe.Pointer(&kind)))
+		hrState, _, _ := syscallN(radio.vtbl[9], uintptr(unsafe.Pointer(radio)), uintptr(unsafe.Pointer(&state)))
+		// RadioKind.WiFi = 1, RadioState.Off = 2, RadioState.On = 1
+		if int32(hrKind) >= 0 && int32(hrState) >= 0 && kind == 1 && state == 2 {
+			var setOp *comObj
+			hrSet, _, _ := syscallN(radio.vtbl[6], uintptr(unsafe.Pointer(radio)), 1, uintptr(unsafe.Pointer(&setOp)))
+			if int32(hrSet) >= 0 && setOp != nil {
+				if closeSet, err := waitAsync(setOp); err == nil {
+					var access uint32
+					_, _, _ = syscallN(setOp.vtbl[8], uintptr(unsafe.Pointer(setOp)), uintptr(unsafe.Pointer(&access)))
+					closeSet()
+					if access == 1 {
+						turnedOn = true
+					}
+				}
+				setOp.release()
+			}
+		}
+		radio.release()
+	}
+	if turnedOn {
+		time.Sleep(1500 * time.Millisecond)
+	}
+	return turnedOn
+}
+
 func capabilityName(v uint32) string {
 	switch v {
 	case 0:
-		return "Enabled"
+		return "允许共享"
 	case 1:
-		return "DisabledByGroupPolicy"
+		return "已被系统组策略禁用"
 	case 2:
-		return "DisabledByHardwareLimitation"
+		return "无线网卡硬件不支持移动热点"
 	case 3:
-		return "DisabledByOperator"
+		return "被网络运营商策略限制"
 	case 4:
-		return "DisabledBySku"
+		return "当前 Windows 版本不支持"
 	case 5:
-		return "DisabledByRequiredAppNotInstalled"
+		return "缺少系统必需组件"
 	case 6:
-		return "DisabledDueToUnknownCause"
+		return "未知原因被禁用"
 	case 7:
-		return "DisabledBySystemCapability"
+		return "系统权限受限"
 	default:
-		return fmt.Sprintf("Code(%d)", v)
+		return fmt.Sprintf("错误码(%d)", v)
 	}
 }
 
 func operationStatusName(v uint32) string {
 	switch v {
 	case 0:
-		return "Success"
+		return "成功"
 	case 1:
-		return "Unknown"
+		return "未知错误"
 	case 2:
-		return "MobileBroadbandDeviceOff"
+		return "移动宽带设备未开启"
 	case 3:
-		return "WiFiDeviceOff"
+		return "电脑的 Wi-Fi 开关未打开，请先打开系统 Wi-Fi 后重试"
 	case 4:
-		return "EntitlementCheckTimeout"
+		return "系统授权检查超时"
 	case 5:
-		return "EntitlementCheckFailure"
+		return "系统授权检查失败"
 	case 6:
-		return "OperationInProgress"
+		return "热点正在切换中，请稍候重试"
 	case 7:
-		return "BluetoothDeviceOff"
+		return "蓝牙设备未开启"
 	case 8:
-		return "NetworkLimitedConnectivity"
+		return "当前网络受限，无法共享"
 	case 9:
-		return "AlreadyOn"
+		return "热点已处于开启状态"
 	case 10:
-		return "RadioRestriction"
+		return "无线电受系统策略限制"
 	case 11:
-		return "BandInterference"
+		return "无线频段冲突，请先断开当前 Wi-Fi 连接或切换频段"
 	default:
-		return fmt.Sprintf("Code(%d)", v)
+		return fmt.Sprintf("错误码(%d)", v)
 	}
 }
 
@@ -473,9 +546,19 @@ func Start(cfg Config) (Status, error) {
 			return st, nil
 		}
 
+		wokeRadio := ensureWiFiRadioOn()
+
 		errMsg, err := runTetheringOp(mgr, 11, "启动")
 		if err != nil {
 			return Status{}, err
+		}
+		if wokeRadio && errMsg != "" {
+			// 刚自动唤醒 Wi-Fi 无线电时，驱动可能仍在初始化，稍等后重试一次。
+			time.Sleep(1500 * time.Millisecond)
+			errMsg, err = runTetheringOp(mgr, 11, "启动")
+			if err != nil {
+				return Status{}, err
+			}
 		}
 		if errMsg == "" {
 			waitOperationalState(mgr, tetheringStateOn)
