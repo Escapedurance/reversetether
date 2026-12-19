@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -124,7 +125,23 @@ func TestHotspotQueryUsesCache(t *testing.T) {
 	if elapsed := time.Since(begin); elapsed > time.Second {
 		t.Fatalf("缓存窗口内的第二次查询耗时 %v，应直接返回缓存", elapsed)
 	}
-	if first != second {
+	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("缓存窗口内两次结果不一致: %+v vs %+v", first, second)
+	}
+}
+
+func TestHotspotExtendedRoutesRequireAuth(t *testing.T) {
+	e := newHotspotEnv(t, true)
+	for _, path := range []string{
+		"/api/hotspot/client/block",
+		"/api/hotspot/wired/start",
+		"/api/hotspot/wired/stop",
+		"/api/hotspot/proxy",
+		"/api/hotspot/dns",
+		"/api/hotspot/elevate",
+	} {
+		if got := e.do(t, http.MethodPost, path, map[string]any{}, false).StatusCode; got != http.StatusUnauthorized {
+			t.Fatalf("POST %s 无令牌 status = %d, want 401", path, got)
+		}
 	}
 }

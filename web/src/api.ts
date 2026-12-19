@@ -3,8 +3,12 @@ import type {
   AttachmentsState,
   ConfigRequest,
   DeviceInfo,
+  HotspotDNSOptions,
+  HotspotProxyOptions,
+  HotspotStartOptions,
   HotspotStatus,
   LogEntry,
+  RouterSecurityConfig,
   StartRequest,
   State,
   StopRequest,
@@ -140,14 +144,74 @@ export function fetchHotspot(): Promise<HotspotStatus> {
   return jsonFetch<HotspotStatus>('/hotspot');
 }
 
-export function startHotspot(ssid: string, password: string): Promise<HotspotStatus> {
+export function saveHotspotConfig(opts: HotspotStartOptions): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/config', {
+    method: 'POST',
+    body: JSON.stringify({
+      ssid: opts.ssid ?? '',
+      password: opts.password ?? '',
+      band: opts.band ?? '',
+      sourceId: opts.sourceId ?? '',
+    }),
+  });
+}
+
+export function startHotspot(opts: HotspotStartOptions): Promise<HotspotStatus> {
   return jsonFetch<HotspotStatus>('/hotspot/start', {
     method: 'POST',
-    body: JSON.stringify({ ssid, password }),
+    body: JSON.stringify({
+      ssid: opts.ssid ?? '',
+      password: opts.password ?? '',
+      band: opts.band ?? '',
+      sourceId: opts.sourceId ?? '',
+    }),
   });
 }
 
 export function stopHotspot(): Promise<HotspotStatus> {
   return jsonFetch<HotspotStatus>('/hotspot/stop', { method: 'POST', body: '{}' });
+}
+
+export function setHotspotClientBlocked(mac: string, ip: string, blocked: boolean): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/client/block', {
+    method: 'POST',
+    body: JSON.stringify({ mac, ip, blocked }),
+  });
+}
+
+export function startHotspotWired(publicGuid: string, privateGuid: string): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/wired/start', {
+    method: 'POST',
+    body: JSON.stringify({ publicGuid, privateGuid }),
+  });
+}
+
+export function stopHotspotWired(): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/wired/stop', { method: 'POST', body: '{}' });
+}
+
+export function configureHotspotProxy(opts: HotspotProxyOptions): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/proxy', {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
+}
+
+export function configureHotspotDNS(opts: HotspotDNSOptions): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/dns', {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
+}
+
+export function configureHotspotSecurity(opts: RouterSecurityConfig): Promise<HotspotStatus> {
+  return jsonFetch<HotspotStatus>('/hotspot/security', {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
+}
+
+export function elevateHotspot(): Promise<ApiResponse> {
+  return callWithOk('/hotspot/elevate', {});
 }
 

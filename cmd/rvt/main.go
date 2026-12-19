@@ -73,6 +73,7 @@ func main() {
 		showVer = flag.Bool("version", false, "输出版本号后退出")
 
 		autoStarted     = flag.Bool("autostart", false, "内部使用：由开机启动项拉起")
+		elevated        = flag.Bool("elevated", false, "内部使用：由提权重启拉起，等待旧实例退出")
 		enableAutostart = flag.Bool("enable-autostart", false, "写入开机自启项后退出")
 		dropAutostart   = flag.Bool("disable-autostart", false, "删除开机自启项后退出")
 	)
@@ -84,7 +85,7 @@ func main() {
 	}
 
 	if *guard {
-		runGuard()
+		runGuard(*elevated)
 		return
 	}
 	if *dev {
@@ -161,13 +162,12 @@ func main() {
 	// 所有应用立刻断网，而且重启手机也不会好。
 	defer mgr.Stop()
 
-	// 热点是系统级状态，进程退出后不会自行关闭；只收尾由本程序开启的那一次，
-	// 用户在系统设置里自己开的热点不动。
+	// 热点及相关网络策略（防火墙、DNS、有线 ICS、代理桥接）均是系统级状态，
+	// 退出时统一清理；只关闭由本程序开启的热点，用户自己在系统设置里开的热点不动。
+	hotspot.UpstreamDetector = app.DetectUpstream
 	var hotspotOwned atomic.Bool
 	stopOwnedHotspot := func() {
-		if hotspotOwned.Swap(false) {
-			_, _ = hotspot.Stop()
-		}
+		hotspot.Shutdown(hotspotOwned.Swap(false))
 	}
 	defer stopOwnedHotspot()
 
@@ -178,13 +178,12 @@ func main() {
 	//     listenFallback 换到 8788 照常启动，形成两个窗口、两条隧道；
 	//     用户关掉其中一个，另一个还在跑，手机自然断不掉。
 	//  2. 端口探测——兜住「正在运行的其实是没带互斥体的旧版 exe」。
-	if already, release := ui.AcquireSingleInstance(instanceName); already {
+	already, releaseInstance := acquireSingleInstanceWithWait(instanceName, *elevated)
+	if already {
 		handoff(*noWin, *addr)
 		return
-	} else {
-		// 句柄随进程生命周期持有，退出时释放。
-		defer release()
 	}
+	defer releaseInstance()
 
 	if webapi.IsRunningInstance(*addr) {
 		handoff(*noWin, *addr)
@@ -228,7 +227,8 @@ func main() {
 		},
 	)
 	srv.SetHotspot(webapi.HotspotOps{
-		Query: hotspot.Query,
+		Query:      hotspot.Query,
+		SaveConfig: hotspot.SaveConfig,
 		Start: func(c hotspot.Config) (hotspot.Status, error) {
 			st, err := hotspot.Start(c)
 			if err == nil && st.Running {
@@ -239,6 +239,30 @@ func main() {
 		Stop: func() (hotspot.Status, error) {
 			hotspotOwned.Store(false)
 			return hotspot.Stop()
+		},
+		SetClientBlocked: hotspot.SetClientBlocked,
+		StartWired:       hotspot.StartWired,
+		StopWired:        hotspot.StopWired,
+		ConfigureProxy:    hotspot.ConfigureProxyBridge,
+		ConfigureDNS:      hotspot.ConfigureDNSProtection,
+		ConfigureSecurity: hotspot.ConfigureSecurity,
+		Elevate: func() error {
+			if hotspot.IsAdmin() {
+				return nil
+			}
+			if err := hotspot.ElevateSelf(); err != nil {
+				return err
+			}
+			// 新提权实例已通过 UAC 启动，延迟片刻返回响应后退出当前普通进程，让提权实例无缝接管。
+			go func() {
+				time.Sleep(180 * time.Millisecond)
+				_ = mgr.Stop()
+				hotspot.Shutdown(false)
+				srv.Close()
+				releaseInstance()
+				os.Exit(0)
+			}()
+			return nil
 		},
 	})
 	actual, err := srv.Listen(*addr)
@@ -407,14 +431,30 @@ func spawnGuard() bool {
 	}
 }
 
+func acquireSingleInstanceWithWait(name string, wait bool) (bool, func()) {
+	already, release := ui.AcquireSingleInstance(name)
+	if !already || !wait {
+		return already, release
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(150 * time.Millisecond)
+		already, release = ui.AcquireSingleInstance(name)
+		if !already {
+			return false, release
+		}
+	}
+	return true, func() {}
+}
+
 // runGuard 是守护模式：拉起主进程，异常退出时自动重启。
 //
 // 用户关窗口、Ctrl-C 属于正常退出（退出码 0），守护进程随之结束，不会赖着不走。
 // 只有非 0 退出码（panic、崩溃、被强行终止之外的异常）才触发重启，且限次，
 // 避免「一启动就崩」变成死循环刷屏。
-func runGuard() {
+func runGuard(waitElevated bool) {
 	// 守护进程自己也要单实例：否则连点两下会拉起两个守护、四个主进程。
-	if already, release := ui.AcquireSingleInstance(instanceName + "-Guard"); already {
+	if already, release := acquireSingleInstanceWithWait(instanceName+"-Guard", waitElevated); already {
 		return
 	} else {
 		defer release()

@@ -144,11 +144,139 @@ export interface UpdateAttachmentRequest {
   target: 'apk' | 'all';
 }
 
+export interface ShareProfile {
+  id: string;
+  name: string;
+  adapterName: string;
+  type: 'wifi' | 'ethernet' | 'cellular' | 'vpn' | 'other' | string;
+  connected: boolean;
+  default: boolean;
+  sharable: boolean;
+}
+
+export interface WiredAdapter {
+  guid: string;
+  name: string;
+  deviceName: string;
+  mediaType: 'ethernet' | 'wifi' | 'other' | string;
+  connected: boolean;
+  sharingEnabled: boolean;
+  sharingRole: 'public' | 'private' | '';
+}
+
+export interface HotspotClient {
+  mac: string;
+  ip: string;
+  hostName: string;
+  vendor: string;
+  blocked: boolean;
+}
+
+export interface HotspotTraffic {
+  bytesSent: number;
+  bytesRecv: number;
+  upSpeed: number;
+  downSpeed: number;
+}
+
+export interface ProxyBridgeStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  listenAddr: string;
+  upstream: string;
+  pacUrl: string;
+  firewallOk: boolean;
+  error?: string;
+}
+
+export interface WiredRouterStatus {
+  supported: boolean;
+  running: boolean;
+  publicGuid?: string;
+  publicName?: string;
+  privateGuid?: string;
+  privateName?: string;
+  error?: string;
+}
+
+export interface DNSProtectionStatus {
+  enabled: boolean;
+  active: boolean;
+  preset: string;
+  customDns?: string;
+  upstream?: string;
+  adBlock: boolean;
+  blockedQueries: number;
+  totalQueries: number;
+  listenAddr?: string;
+  error?: string;
+}
+
+export interface RouterSecurityConfig {
+  hostShield: boolean;
+  guestIsolation: boolean;
+  encryptedDns: boolean;
+  rebindingDefense: boolean;
+}
+
+export interface RouterTelemetry {
+  version: string;
+  health: 'healthy' | 'healing' | 'degraded' | 'idle' | string;
+  uptimeSecs: number;
+  healCount: number;
+  lastHealNote?: string;
+  mtu: number;
+  dnsCacheHits: number;
+  dnsAvgLatencyMs: number;
+  dnsDoTActive: boolean;
+  rebindingBlocked: number;
+  security: RouterSecurityConfig;
+}
+
 export interface HotspotStatus {
   supported: boolean;
   running: boolean;
   ssid: string;
+  passphrase: string;
+  band: 'auto' | '2.4' | '5' | '6' | string;
+  supportedBands: string[];
   clients: number;
   maxClients: number;
+  clientList: HotspotClient[];
+  sourceId: string;
+  sourceName: string;
+  profiles: ShareProfile[];
+  traffic: HotspotTraffic;
+  gatewayIp: string;
+  subnet?: string;
+  engine?: 'self' | 'system' | string;
+  natMode?: 'winnat' | 'system' | 'none' | string;
+  isAdmin: boolean;
+  wired: WiredRouterStatus;
+  wiredAdapters: WiredAdapter[];
+  proxyBridge: ProxyBridgeStatus;
+  dns: DNSProtectionStatus;
+  router?: RouterTelemetry;
   error: string;
+}
+
+export interface HotspotStartOptions {
+  ssid?: string;
+  password?: string;
+  band?: string;
+  sourceId?: string;
+}
+
+export interface HotspotProxyOptions {
+  enabled: boolean;
+  port?: number;
+  upstream?: string;
+}
+
+export interface HotspotDNSOptions {
+  enabled: boolean;
+  preset: string;
+  customDns?: string;
+  adBlock: boolean;
 }

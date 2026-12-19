@@ -23,7 +23,7 @@ import (
 
 const (
 	// Version 是应用版本号。
-	Version = "2.0.0"
+	Version = "2.1.0"
 
 	// DefaultTunnelPort 是隧道端口。
 	DefaultTunnelPort = 31416

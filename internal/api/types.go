@@ -176,10 +176,49 @@ type ConfigRequest struct {
 	Serial  string `json:"serial"`
 }
 
-// HotspotStartRequest 的名称与密码同时为空时，沿用系统已保存的热点设置。
+// HotspotStartRequest 的名称与密码同时为空时，沿用系统已保存的热点设置；
+// Band 与 SourceID 可独立指定。
 type HotspotStartRequest struct {
 	SSID     string `json:"ssid"`
 	Password string `json:"password"`
+	Band     string `json:"band,omitempty"`
+	SourceID string `json:"sourceId,omitempty"`
+}
+
+// HotspotClientBlockRequest 控制单个热点客户端是否允许上网。
+type HotspotClientBlockRequest struct {
+	MAC     string `json:"mac"`
+	IP      string `json:"ip"`
+	Blocked bool   `json:"blocked"`
+}
+
+// HotspotWiredStartRequest 开启有线网口共享（Wired Router / ICS）。
+type HotspotWiredStartRequest struct {
+	PublicGUID  string `json:"publicGuid"`
+	PrivateGUID string `json:"privateGuid"`
+}
+
+// HotspotProxyRequest 开启或关闭热点局域网代理桥接。
+type HotspotProxyRequest struct {
+	Enabled  bool   `json:"enabled"`
+	Port     int    `json:"port,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
+}
+
+// HotspotDNSRequest 配置热点自定义 DNS 预设与全网广告拦截。
+type HotspotDNSRequest struct {
+	Enabled   bool   `json:"enabled"`
+	Preset    string `json:"preset"`
+	CustomDNS string `json:"customDns,omitempty"`
+	AdBlock   bool   `json:"adBlock"`
+}
+
+// HotspotSecurityRequest 配置自研路由 v2 的安全加固项（主机防护、访客隔离、DoT 加密与防 DNS 重绑定）。
+type HotspotSecurityRequest struct {
+	HostShield       bool `json:"hostShield"`
+	GuestIsolation   bool `json:"guestIsolation"`
+	EncryptedDNS     bool `json:"encryptedDns"`
+	RebindingDefense bool `json:"rebindingDefense"`
 }
 
 // Response 是通用响应包装。

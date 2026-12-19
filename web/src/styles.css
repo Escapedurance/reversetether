@@ -1558,81 +1558,974 @@ body {
   background: var(--lake-soft);
 }
 
-/* 独立分享 WiFi 页面 */
-.hotspot-page {
+/* ==================== 分享 WiFi：空间双栏 Bento 无线中枢 ==================== */
+.ws-page {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  max-width: 920px;
+  max-width: 1020px;
 }
 
-.hotspot-metrics {
+/* 顶部广播舞台 */
+.ws-stage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 18px 22px;
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.28s var(--ease), background 0.28s var(--ease);
+}
+
+.ws-stage.live {
+  border-color: var(--emerald-border);
+  background:
+    radial-gradient(ellipse 46% 120% at 8% 50%, rgba(5, 150, 105, 0.1) 0%, transparent 72%),
+    radial-gradient(ellipse 42% 110% at 96% 20%, rgba(2, 132, 199, 0.08) 0%, transparent 70%),
+    var(--card);
+}
+
+.ws-stage-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.ws-beacon {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ws-beacon-core {
+  position: relative;
+  z-index: 2;
+  width: 46px;
+  height: 46px;
+  border-radius: 15px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  color: var(--text-mute);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.26s var(--ease);
+}
+
+.ws-beacon-core svg {
+  width: 22px;
+  height: 22px;
+}
+
+.ws-beacon.live .ws-beacon-core {
+  background: linear-gradient(135deg, #059669, #0284c7);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(5, 150, 105, 0.28);
+}
+
+.ws-beacon.busy .ws-beacon-core {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.ws-beacon-ring {
+  position: absolute;
+  inset: 2px;
+  border-radius: 17px;
+  border: 1.5px solid var(--emerald);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ws-beacon.live .ws-ring-1 {
+  animation: ws-ripple 2.6s var(--ease) infinite;
+}
+
+.ws-beacon.live .ws-ring-2 {
+  animation: ws-ripple 2.6s var(--ease) 1.3s infinite;
+}
+
+@keyframes ws-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.ws-stage-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ws-stage-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ws-stage-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+
+.ws-stage-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-mute);
+}
+
+.ws-sep {
+  opacity: 0.45;
+}
+
+.ws-slot-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ws-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  display: inline-block;
+  transition: background 0.2s var(--ease), transform 0.2s var(--ease);
+}
+
+.ws-dot.on {
+  background: var(--emerald);
+  box-shadow: 0 0 0 2px var(--emerald-soft);
+}
+
+.ws-slot-text {
+  margin-left: 3px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+.ws-stage-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.ws-speed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ws-speed-item.down {
+  color: var(--down);
+}
+
+.ws-speed-item.up {
+  color: var(--up);
+}
+
+.ws-speed-divider {
+  width: 1px;
+  height: 12px;
+  background: var(--line-strong);
+}
+
+.ws-priv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card-solid);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s var(--ease);
+}
+
+.ws-priv-pill svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ws-priv-pill:hover:not(.admin):not(:disabled) {
+  border-color: var(--lake);
+  color: var(--lake);
+  background: var(--lake-soft);
+}
+
+.ws-priv-pill.admin {
+  border-color: var(--emerald-border);
+  background: var(--emerald-soft);
+  color: var(--emerald-hover);
+  cursor: default;
+}
+
+/* 空间双栏 Bento 主体 */
+.ws-bento {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.45fr) 326px;
+  gap: 16px;
+  align-items: start;
+}
+
+.ws-col-main,
+.ws-col-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.ws-panel {
+  display: flex;
+  flex-direction: column;
   gap: 14px;
 }
 
-.hotspot-metric {
+.ws-head-left {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 14px 16px;
+  align-items: center;
+  gap: 8px;
 }
 
-.hotspot-metric-label {
-  font-size: 12px;
+/* 运行时三格遥测条 */
+.ws-live-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ws-live-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 13px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+}
+
+.ws-live-tile.down {
+  background: linear-gradient(135deg, rgba(209, 250, 229, 0.55), rgba(244, 240, 232, 0.58));
+}
+
+.ws-live-tile.up {
+  background: linear-gradient(135deg, rgba(224, 242, 254, 0.55), rgba(244, 240, 232, 0.58));
+}
+
+.ws-live-lbl {
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text-mute);
 }
 
-.hotspot-metric-val-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 26px;
-}
-
-.hotspot-metric-val {
-  font-size: 17px;
+.ws-live-val {
+  font-size: 15.5px;
   font-weight: 700;
-  letter-spacing: -0.015em;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.hotspot-metric-unit {
-  font-size: 12.5px;
-  font-weight: 500;
+.ws-live-tile.down .ws-live-val {
+  color: var(--down);
+}
+
+.ws-live-tile.up .ws-live-val {
+  color: var(--up);
+}
+
+.ws-live-sub {
+  font-size: 11px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 配置表单 */
+.ws-config-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ws-config-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.ws-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  gap: 3px;
+}
+
+.ws-seg-btn {
+  padding: 6px 4px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s var(--ease);
+}
+
+.ws-seg-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.ws-seg-btn.active {
+  background: var(--card-solid);
+  color: var(--emerald-hover);
+  box-shadow: 0 2px 6px rgba(41, 37, 36, 0.08);
+}
+
+.ws-seg-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.ws-emoji-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.ws-emoji {
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+  cursor: pointer;
+  transition: transform 0.14s var(--ease), background 0.14s var(--ease);
+}
+
+.ws-emoji:hover:not(:disabled) {
+  background: var(--surface-hover);
+  transform: translateY(-1px);
+}
+
+.ws-emoji:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ws-pass-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-config-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ws-pass-foot {
+  display: flex;
+  align-items: center;
+  min-height: 18px;
+}
+
+.ws-strength {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ws-strength.weak {
+  color: var(--warn, #d97706);
+}
+
+.ws-strength.medium {
+  color: var(--ink-muted, #6b7280);
+}
+
+.ws-strength.strong {
+  color: var(--accent, #2563eb);
+}
+
+.ws-strength.fortress {
+  color: var(--ok, #16a34a);
+}
+
+/* 在线设备列表 */
+.ws-empty {
+  padding: 28px 18px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--line-strong);
+  background: rgba(244, 240, 232, 0.5);
+  text-align: center;
+}
+
+.ws-empty-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.ws-empty-sub {
+  margin: 5px 0 0;
+  font-size: 12px;
   color: var(--text-mute);
 }
 
-.hotspot-metric-sub {
+.ws-client-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-client-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  transition: border-color 0.16s var(--ease), background 0.16s var(--ease);
+}
+
+.ws-client-item:hover {
+  border-color: var(--line-strong);
+}
+
+.ws-client-item.blocked {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
+
+.ws-client-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--card-solid);
+  border: 1px solid var(--line);
+  color: var(--lake);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.ws-client-avatar.blocked {
+  color: var(--warn);
+  border-color: var(--warn-border);
+}
+
+.ws-client-avatar svg {
+  width: 17px;
+  height: 17px;
+}
+
+.ws-client-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ws-client-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ws-client-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ws-vendor-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--card-solid);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.ws-client-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 11.5px;
   color: var(--text-mute);
 }
 
-.hotspot-bar {
-  height: 6px;
+.ws-client-ctrl {
+  flex: none;
+}
+
+.ws-access-btn {
+  padding: 5px 11px;
   border-radius: 999px;
-  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  background: var(--card-solid);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s var(--ease);
+}
+
+.ws-access-btn:hover:not(:disabled) {
+  border-color: var(--bad-border);
+  color: var(--bad);
+  background: var(--bad-soft);
+}
+
+.ws-access-btn.blocked {
+  border-color: var(--emerald-border);
+  background: var(--emerald-soft);
+  color: var(--emerald-hover);
+}
+
+.ws-access-btn.blocked:hover:not(:disabled) {
+  background: var(--emerald);
+  color: #fff;
+  border-color: var(--emerald);
+}
+
+.ws-access-btn.ghost:hover:not(:disabled) {
+  border-color: var(--lake-border);
+  color: var(--lake);
+  background: var(--lake-soft);
+}
+
+.ws-access-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 右上：Wi-Fi 访客通行证 */
+.ws-pass-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background:
+    radial-gradient(ellipse 90% 50% at 50% 0%, rgba(2, 132, 199, 0.06) 0%, transparent 70%),
+    var(--card);
+}
+
+.ws-pass-card.live {
+  border-color: var(--emerald-border);
+  background:
+    radial-gradient(ellipse 90% 50% at 50% 0%, rgba(5, 150, 105, 0.09) 0%, transparent 70%),
+    var(--card);
+}
+
+.ws-pass-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-pass-eyebrow {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--text-mute);
+}
+
+.ws-pass-ssid {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  max-width: 196px;
+  white-space: nowrap;
   overflow: hidden;
-  margin-top: 4px;
+  text-overflow: ellipsis;
 }
 
-.hotspot-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--emerald), var(--lake));
-  transition: width 0.25s var(--ease);
+.ws-pass-qr {
+  display: flex;
+  justify-content: center;
 }
 
-.hotspot-form {
+.qr-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 8px 22px rgba(41, 37, 36, 0.07);
+}
+
+.qr-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  border: 1px dashed var(--line-strong);
+  background: var(--surface);
+  color: var(--text-mute);
+  font-size: 12px;
+  text-align: center;
+  padding: 12px;
+}
+
+.ws-pass-creds {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-pass-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+}
+
+.ws-pass-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-mute);
+}
+
+.ws-pass-val-box {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ws-pass-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-right: 4px;
+  max-width: 146px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-pass-tip {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-mute);
+  text-align: center;
+}
+
+/* 右下：紧凑可折叠网络增强抽屉 */
+.ws-modules-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-modules {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-mod {
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  overflow: hidden;
+  transition: border-color 0.18s var(--ease), background 0.18s var(--ease);
+}
+
+.ws-mod.open {
+  background: var(--card-solid);
+  border-color: var(--line-strong);
+}
+
+.ws-mod.active {
+  border-color: var(--emerald-border);
+}
+
+.ws-mod-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 11px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.ws-mod-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--card-solid);
+  border: 1px solid var(--line);
+  color: var(--text-mute);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.ws-mod-icon.on {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald);
+}
+
+.ws-mod-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ws-mod-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ws-mod-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ws-mod-desc {
+  font-size: 11px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-mod-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  flex: none;
+}
+
+.ws-mod-dot.on {
+  background: var(--emerald);
+  box-shadow: 0 0 0 3px var(--emerald-soft);
+}
+
+.ws-chevron {
+  width: 15px;
+  height: 15px;
+  color: var(--text-mute);
+  flex: none;
+  transition: transform 0.18s var(--ease);
+}
+
+.ws-chevron.open {
+  transform: rotate(180deg);
+}
+
+.ws-mod-body {
+  padding: 2px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 10px;
+}
+
+.ws-admin-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  font-size: 11.5px;
+  color: #92400e;
+}
+
+.ws-preset-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px 20px;
+  gap: 6px;
+}
+
+.ws-preset-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s var(--ease);
+}
+
+.ws-preset-chip small {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-mute);
+}
+
+.ws-preset-chip.active {
+  border-color: var(--emerald);
+  background: var(--emerald-soft);
+  color: var(--emerald-hover);
+}
+
+.ws-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.ws-check input[type='checkbox'] {
+  accent-color: var(--emerald);
+}
+
+.ws-mini-stat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--emerald-soft);
+  color: var(--emerald-hover);
+  font-size: 12px;
+}
+
+.ws-inline-fields {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.ws-copy-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  font-size: 11.5px;
+}
+
+.ws-copy-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+}
+
+.ws-copy-line code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-mod-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tag-info {
+  background: var(--lake-soft);
+  color: var(--lake);
+  border: 1px solid var(--lake-border);
+}
+
+.alert-ok {
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-hover);
+}
+
+.btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 7px;
 }
 
 .field-label-row {
@@ -1695,9 +2588,23 @@ body {
   height: 15px;
 }
 
-@media (max-width: 820px) {
-  .hotspot-metrics,
-  .hotspot-form {
+@media (max-width: 960px) {
+  .ws-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ws-stage {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ws-stage-right {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 720px) {
+  .ws-config-row,
+  .ws-live-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1705,7 +2612,9 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .hero-orb.on,
   .hero-orb.busy,
-  .hotspot-badge.busy {
+  .hotspot-badge.busy,
+  .ws-beacon.live .ws-ring-1,
+  .ws-beacon.live .ws-ring-2 {
     animation: none;
   }
 }
