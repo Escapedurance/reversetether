@@ -490,7 +490,7 @@ func (c CounterConn) CloseWrite() error {
 	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
 	}
-	return c.Conn.Close()
+	return c.Close()
 }
 
 // Checksum 计算 RFC 1071 的 Internet 校验和。
