@@ -16,13 +16,13 @@ const hotspotCacheTTL = 2 * time.Second
 
 // HotspotOps 由调用方注入，避免本包绑定具体平台实现。
 type HotspotOps struct {
-	Query            func() (hotspot.Status, error)
-	Start            func(hotspot.Config) (hotspot.Status, error)
-	SaveConfig       func(hotspot.Config) (hotspot.Status, error)
-	Stop             func() (hotspot.Status, error)
-	SetClientBlocked func(mac, ip string, blocked bool) error
-	StartWired       func(publicGUID, privateGUID string) (hotspot.WiredRouterStatus, error)
-	StopWired        func() (hotspot.WiredRouterStatus, error)
+	Query             func() (hotspot.Status, error)
+	Start             func(hotspot.Config) (hotspot.Status, error)
+	SaveConfig        func(hotspot.Config) (hotspot.Status, error)
+	Stop              func() (hotspot.Status, error)
+	SetClientBlocked  func(mac, ip string, blocked bool) error
+	StartWired        func(publicGUID, privateGUID string) (hotspot.WiredRouterStatus, error)
+	StopWired         func() (hotspot.WiredRouterStatus, error)
 	ConfigureProxy    func(hotspot.ProxyBridgeConfig) (hotspot.ProxyBridgeStatus, error)
 	ConfigureDNS      func(hotspot.DNSProtectionConfig) (hotspot.DNSProtectionStatus, error)
 	ConfigureSecurity func(hotspot.SecurityConfig) (hotspot.RouterTelemetry, error)

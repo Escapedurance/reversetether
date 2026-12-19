@@ -26,8 +26,9 @@ jobs:
           cache: true
 
       - name: gofmt 检查
+        shell: bash
         run: |
-          unformatted=$(gofmt -l . | grep -v '^legacy/' || true)
+          unformatted=$(gofmt -l . | tr '\\' '/' | grep -v '^legacy/' || true)
           if [ -n "$unformatted" ]; then
             echo "以下文件未格式化，请运行 gofmt -w："
             echo "$unformatted"

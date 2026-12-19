@@ -240,9 +240,9 @@ func main() {
 			hotspotOwned.Store(false)
 			return hotspot.Stop()
 		},
-		SetClientBlocked: hotspot.SetClientBlocked,
-		StartWired:       hotspot.StartWired,
-		StopWired:        hotspot.StopWired,
+		SetClientBlocked:  hotspot.SetClientBlocked,
+		StartWired:        hotspot.StartWired,
+		StopWired:         hotspot.StopWired,
 		ConfigureProxy:    hotspot.ConfigureProxyBridge,
 		ConfigureDNS:      hotspot.ConfigureDNSProtection,
 		ConfigureSecurity: hotspot.ConfigureSecurity,
