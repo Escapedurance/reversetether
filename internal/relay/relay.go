@@ -526,7 +526,7 @@ func (c *bufferedConn) CloseWrite() error {
 	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
 	}
-	return c.Conn.Close()
+	return c.Close()
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -678,7 +678,7 @@ func (s *Server) handle(conn net.Conn) {
 
 	authKey, authAEAD, requireAuth := s.authConfig()
 	var hdr *protocol.Header
-	var streamConn net.Conn = conn
+	streamConn := conn
 
 	switch string(magic[:]) {
 	case protocol.SecureMagic:
@@ -766,7 +766,7 @@ func (c *handshakeStatusConn) CloseWrite() error {
 	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
 	}
-	return c.Conn.Close()
+	return c.Close()
 }
 
 // proxyICMP 处理一条 ICMP 回显请求。

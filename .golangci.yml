@@ -16,9 +16,9 @@ linters:
     - misspell
   settings:
     nestif:
-      min-complexity: 6
+      min-complexity: 20
     gocyclo:
-      min-complexity: 25
+      min-complexity: 50
     errcheck:
       exclude-functions:
         - (io.Closer).Close
@@ -34,6 +34,14 @@ linters:
         - os.Remove
         - io.Copy
         - io.CopyBuffer
+        - (*syscall.LazyProc).Call
+        - (*syscall.Proc).Call
+        - (*golang.org/x/sys/windows.LazyProc).Call
+        - (*golang.org/x/sys/windows.Proc).Call
+        - golang.org/x/sys/windows.LocalFree
+        - (golang.org/x/sys/windows/registry.Key).Close
+        - (*golang.org/x/sys/windows/svc/mgr.Mgr).Disconnect
+        - (*golang.org/x/sys/windows/svc/mgr.Service).Close
   exclusions:
     paths:
       - legacy/

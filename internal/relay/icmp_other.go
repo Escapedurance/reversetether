@@ -24,7 +24,7 @@ func platformEcho(target net.IP, data []byte, idSeq []byte, timeout time.Duratio
 	if err != nil {
 		return nil, fmt.Errorf("打开 ICMP 套接字失败（需要 root 或 CAP_NET_RAW 权限）: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// 校验和留 0：原始 ICMP 套接字由内核计算。
 	msg := make([]byte, icmpHeaderLen+len(data))

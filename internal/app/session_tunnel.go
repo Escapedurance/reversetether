@@ -15,9 +15,6 @@ import (
 	"github.com/Escapedurance/reversetether/internal/relay"
 )
 
-// linkCheckTTL 是链路检查结果的缓存时长。
-const linkCheckTTL = 2 * time.Second
-
 // tunnelSession 是 App 全隧道模式的会话。
 type tunnelSession struct {
 	hub     *logs.Hub

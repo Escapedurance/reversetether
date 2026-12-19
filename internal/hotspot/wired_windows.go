@@ -211,10 +211,11 @@ func queryWiredState() (WiredRouterStatus, []WiredAdapter) {
 			c.conn.release()
 			adapters = append(adapters, a)
 			if a.SharingEnabled {
-				if a.SharingRole == "public" {
+				switch a.SharingRole {
+				case "public":
 					status.PublicGUID = a.GUID
 					status.PublicName = a.Name
-				} else if a.SharingRole == "private" {
+				case "private":
 					status.PrivateGUID = a.GUID
 					status.PrivateName = a.Name
 				}

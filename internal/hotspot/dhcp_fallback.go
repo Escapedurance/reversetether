@@ -121,6 +121,7 @@ func (e *dhcpEngine) setMTU(mtu uint16) {
 	e.mu.Unlock()
 }
 
+//nolint:unused // called from dhcp_windows.go
 func (e *dhcpEngine) getMTU() uint16 {
 	e.mu.Lock()
 	m := e.mtu

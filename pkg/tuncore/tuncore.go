@@ -258,7 +258,7 @@ func (f *Forwarder) log(format string, args ...any) {
 
 // ServeTCP 把一条 TCP 流双向接到隧道上。
 func (f *Forwarder) ServeTCP(client *gonet.TCPConn, id stack.TransportEndpointID) {
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	if f.Stats != nil {
 		f.Stats.TCPOpened.Add(1)
 		f.Stats.TCPActive.Add(1)
@@ -276,7 +276,7 @@ func (f *Forwarder) ServeTCP(client *gonet.TCPConn, id stack.TransportEndpointID
 	}
 	defer remote.Close()
 
-	var dst net.Conn = remote
+	dst := remote
 	if f.Stats != nil {
 		dst = CounterConn{Conn: remote, Up: &f.Stats.BytesUp, Down: &f.Stats.BytesDown}
 	}
@@ -285,7 +285,7 @@ func (f *Forwarder) ServeTCP(client *gonet.TCPConn, id stack.TransportEndpointID
 
 // ServeUDP 把一条 UDP 会话接到隧道上，载荷按帧传输（上下行使用独立池化缓冲）。
 func (f *Forwarder) ServeUDP(client *gonet.UDPConn, id stack.TransportEndpointID) {
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	if f.Stats != nil {
 		f.Stats.UDPActive.Add(1)
 		defer f.Stats.UDPActive.Add(-1)

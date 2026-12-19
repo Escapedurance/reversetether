@@ -396,11 +396,6 @@ func ianaTypeName(iana uint32, friendly, desc string) string {
 	}
 }
 
-type profileEntry struct {
-	info    ShareProfile
-	profile *comObj // 仅在需要时保留引用，由调用方负责释放
-}
-
 // collectShareProfiles 枚举系统内所有可供共享的连接配置文件，并定位目标 profile。
 func collectShareProfiles(wantID string) (profiles []ShareProfile, target *comObj, targetInfo ShareProfile, err error) {
 	netInfo, err := roActivate("Windows.Networking.Connectivity.NetworkInformation", &iidNetworkInformationStatics)

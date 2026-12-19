@@ -83,7 +83,6 @@ type natState struct {
 	mode         string // "winnat" / "ics" / "system" / "none"
 	subnet       string
 	ownedWinNAT  bool
-	ownedICS     bool
 	ownedIP      string
 	ownedIface   uint32
 	lastErr      string

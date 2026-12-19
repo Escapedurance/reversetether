@@ -340,13 +340,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	s.mgr.SetConfig(api.Config{
-		Mode:    req.Mode,
-		Port:    req.Port,
-		DNS:     req.DNS,
-		WaitSec: req.WaitSec,
-		Serial:  req.Serial,
-	})
+	s.mgr.SetConfig(api.Config(req))
 	if req.Serial != "" {
 		s.mgr.SetSerial(req.Serial)
 	}
@@ -512,7 +506,7 @@ func (s *Server) staticHandler() http.Handler {
 			path = "index.html"
 		}
 		if f, err := s.assets.Open(path); err == nil {
-			f.Close()
+			_ = f.Close()
 			if strings.HasPrefix(path, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			} else {

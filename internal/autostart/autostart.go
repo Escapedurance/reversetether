@@ -9,6 +9,3 @@ package autostart
 // main 用它区分「用户手动启动」和「系统开机拉起」两种来源，
 // 后者不应该抢焦点、也不应该弹任何对话框。
 const AutostartArg = "-autostart"
-
-// valueName 是注册表值名。程序自己在卸载/关闭自启时按这个名字删除。
-const valueName = "RvtTether"

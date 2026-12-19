@@ -185,11 +185,12 @@ func TestWebAPIEndToEndFlow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("读取 SSE 失败: %v", err)
 		}
-		if strings.HasPrefix(line, "event: state") {
+		switch {
+		case strings.HasPrefix(line, "event: state"):
 			gotState = true
-		} else if strings.HasPrefix(line, "event: boot") {
+		case strings.HasPrefix(line, "event: boot"):
 			gotBoot = true
-		} else if strings.Contains(line, probeMsg) {
+		case strings.Contains(line, probeMsg):
 			gotLiveLog = true
 		}
 	}

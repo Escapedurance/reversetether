@@ -150,6 +150,7 @@ func buildUpstreamStats(upstreams []string) []*dnsUpstreamStat {
 	return out
 }
 
+//nolint:unused // called from dns_windows.go
 func newAdBlockServer(listenAddr, upstream string, adBlock bool) (*adBlockServer, error) {
 	var ups []string
 	if strings.TrimSpace(upstream) != "" {
@@ -158,6 +159,7 @@ func newAdBlockServer(listenAddr, upstream string, adBlock bool) (*adBlockServer
 	return newMultiUpstreamDNSServer(listenAddr, ups, adBlock)
 }
 
+//nolint:unused // called from hotspot_windows_test.go
 func newMultiUpstreamDNSServer(listenAddr string, upstreams []string, adBlock bool) (*adBlockServer, error) {
 	return newSmartDNSServer(listenAddr, upstreams, adBlock, false, true)
 }
@@ -196,6 +198,8 @@ func newSmartDNSServer(listenAddr string, upstreams []string, adBlock, useDoT, r
 }
 
 // updateConfig 在不中断监听的前提下热更新上游 DNS、广告拦截、DoT 与重绑定防护，并清空旧缓存。
+//
+//nolint:unused // called from hotspot_windows_test.go
 func (s *adBlockServer) updateConfig(upstreams []string, adBlock bool) {
 	s.mu.Lock()
 	useDoT := s.useDoT
@@ -204,6 +208,7 @@ func (s *adBlockServer) updateConfig(upstreams []string, adBlock bool) {
 	s.updateFullConfig(upstreams, adBlock, useDoT, rebinding)
 }
 
+//nolint:unused // called from dhcp_windows.go
 func (s *adBlockServer) updateFullConfig(upstreams []string, adBlock, useDoT, rebindingDefense bool) {
 	s.mu.Lock()
 	if len(upstreams) > 0 {
@@ -249,6 +254,7 @@ func (s *adBlockServer) close() {
 	s.dotMu.Unlock()
 }
 
+//nolint:unused // called from dhcp_windows.go and dns_windows.go
 func (s *adBlockServer) stats() (total, blocked uint64) {
 	return s.totalQueries.Load(), s.blockedQueries.Load()
 }
@@ -581,10 +587,8 @@ func (s *adBlockServer) noteUpstreamResult(u *dnsUpstreamStat, ok bool, rtt time
 			u.ewmaMs = u.ewmaMs*0.75 + ms*0.25
 		}
 		u.fails = 0
-	} else {
-		if u.fails < 6 {
-			u.fails++
-		}
+	} else if u.fails < 6 {
+		u.fails++
 	}
 }
 
@@ -747,10 +751,6 @@ func (s *adBlockServer) forwardDNSDoT(udpAddr, sni string, pkt []byte) []byte {
 	}
 	slot.failUntil = time.Now().Add(dnsDoTFailBackoff)
 	return nil
-}
-
-func forwardDNSUDP(upstream string, pkt []byte) []byte {
-	return forwardDNSUDPWithTimeout(upstream, pkt, 3*time.Second)
 }
 
 func forwardDNSUDPWithTimeout(upstream string, pkt []byte, timeout time.Duration) []byte {

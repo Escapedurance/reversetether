@@ -85,7 +85,7 @@ func probeTCPHalfClose() bool {
 	if err != nil {
 		return false
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	var server net.Conn
 	select {
@@ -131,7 +131,7 @@ func probeUDP() bool {
 	if err != nil {
 		return false
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	echoed := make(chan struct{}, 1)
 	go func() {
@@ -151,7 +151,7 @@ func probeUDP() bool {
 	if err != nil {
 		return false
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if _, err := client.Write([]byte("ping")); err != nil {
 		return false
@@ -194,7 +194,7 @@ func probeHTTP() bool {
 	if err != nil {
 		return false
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	if _, err := client.Write([]byte(request)); err != nil {
 		return false
 	}

@@ -382,7 +382,7 @@ func (m *Manager) refreshDevices() ([]adb.Device, error) {
 	m.devices = list
 	// 设备只有一台时自动选中它。
 	// 没有这一步，State.Device 会一直是 nil，界面同时显示
-	//「设备列表里有设备」和「未检测到设备」，用户根本没法操作。
+	// 「设备列表里有设备」和「未检测到设备」，用户根本没法操作。
 	if m.selected == "" || !hasSerial(list, m.selected) {
 		m.selected = ""
 		for _, d := range list {

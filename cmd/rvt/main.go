@@ -142,7 +142,7 @@ func main() {
 			// 这条路径是给脚本和排障用的，不能弹模态框——没人点确定，调用方会一直挂着。
 			// 全部落盘（rvt.log / stderr），退出码非 0，脚本据此判断成败。
 			fmt.Fprintf(os.Stderr, "设置开机自启失败: %v\n", err)
-			os.Exit(1)
+			os.Exit(1) //nolint:gocritic // 一次性命令失败直接退出，无需 panic 兜底
 		}
 		ok, cmd := autostart.Enabled()
 		fmt.Fprintf(os.Stderr, "开机自启：%v  %s\n", ok, cmd)
@@ -160,7 +160,7 @@ func main() {
 	// 无论从哪条路径退出（关窗口、信号、main 返回），都要停掉共享。
 	// 漏掉这一步的后果很严重：手机会残留一个指向已消失端口的系统代理，
 	// 所有应用立刻断网，而且重启手机也不会好。
-	defer mgr.Stop()
+	defer func() { _ = mgr.Stop() }()
 
 	// 热点及相关网络策略（防火墙、DNS、有线 ICS、代理桥接）均是系统级状态，
 	// 退出时统一清理；只关闭由本程序开启的热点，用户自己在系统设置里开的热点不动。
@@ -552,7 +552,7 @@ func appendCrashLog(text string) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "=== %s ===\n%s\n\n", time.Now().Format("2006-01-02 15:04:05"), text)
+	_, _ = fmt.Fprintf(f, "=== %s ===\n%s\n\n", time.Now().Format("2006-01-02 15:04:05"), text)
 }
 
 // listenFallback 在首选端口被其他程序占用时，依次尝试相邻的 20 个端口。

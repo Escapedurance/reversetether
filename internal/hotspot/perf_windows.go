@@ -23,9 +23,6 @@ const (
 	wlanIntfOpcodeAutoconfEnabled       = 1
 	wlanIntfOpcodeBackgroundScanEnabled = 2
 	wlanIntfOpcodeMediaStreamingMode    = 3
-
-	// WLAN_INTERFACE_STATE（wlanapi.h）
-	wlanInterfaceStateConnected = 1
 )
 
 var (

@@ -14,6 +14,9 @@ import (
 
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
+// valueName 是注册表值名。程序自己在卸载/关闭自启时按这个名字删除。
+const valueName = "RvtTether"
+
 // verifyDelay 是写入后等待多久再复核。
 //
 // 实测这台机器上的企业安全软件对未签名程序写启动项采取「先放行、随后回滚」的策略：

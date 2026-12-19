@@ -70,7 +70,8 @@ func parseSHA256Output(out string) (string, bool) {
 	}
 	for i := 0; i < len(sum); i++ {
 		c := sum[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+		if !isHex {
 			return "", false
 		}
 	}
