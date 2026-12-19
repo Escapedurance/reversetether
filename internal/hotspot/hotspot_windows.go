@@ -568,6 +568,10 @@ func openTetheringManager(sourceID string) (mgr *comObj, profiles []ShareProfile
 
 	hr, _, _ = syscallN(statics.vtbl[7], uintptr(unsafe.Pointer(statics)), uintptr(unsafe.Pointer(profile)), uintptr(unsafe.Pointer(&mgr)))
 	if err := hresultErr("CreateFromConnectionProfile", hr); err != nil {
+		switch uint32(hr) {
+		case 0x8007007F, 0x80070032, 0x80070490, 0x80070002:
+			return nil, profiles, info, "当前系统不支持移动热点功能（缺少无线网卡或系统热点组件）", nil
+		}
 		return nil, profiles, info, "", err
 	}
 	return mgr, profiles, info, "", nil
