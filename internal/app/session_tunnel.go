@@ -111,7 +111,9 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 	m.hub.Info("正在启动手机端 App（首次会弹出 VPN 授权，请在手机上点「确定」）...")
 	if out, err := client.LaunchTetherApp(apkPackage, cfg.Port, dnsAddr); err != nil {
 		cancel()
-		_ = <-errCh
+		if srvErr := <-errCh; srvErr != nil {
+			m.hub.Warn("停止中继时返回错误: %v", srvErr)
+		}
 		client.RemoveReverse(cfg.Port)
 		return nil, fmt.Errorf("启动手机端 App 失败: %s", strings.TrimSpace(out))
 	}
