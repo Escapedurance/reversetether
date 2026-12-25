@@ -101,77 +101,81 @@ export const LogPanel = memo(function LogPanel({
             共 {visible.length} 条{query.trim() ? `（筛选自 ${logs.length} 条）` : '记录'}
           </span>
         </div>
-        <div className="card-actions">
-          <input
-            type="search"
-            className="input input-search"
-            placeholder="搜索关键词…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            aria-label="搜索日志关键词"
-          />
-          <div className="segmented segmented-sm" role="group" aria-label="日志级别过滤">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                className={filter === f.id ? 'seg-btn seg-btn-active' : 'seg-btn'}
-                aria-pressed={filter === f.id}
-                onClick={() => setFilter(f.id)}
-              >
-                {f.label}
-              </button>
-            ))}
+        <div className="log-toolbar">
+          <div className="log-toolbar-group" role="search">
+            <input
+              type="search"
+              className="input input-search"
+              placeholder="搜索关键词…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="搜索日志关键词"
+            />
+            <div className="segmented segmented-sm" role="group" aria-label="日志级别过滤">
+              {FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={filter === f.id ? 'seg-btn seg-btn-active' : 'seg-btn'}
+                  aria-pressed={filter === f.id}
+                  onClick={() => setFilter(f.id)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
           </div>
-          {onToggleTrace && (
+          <div className="log-toolbar-group" aria-label="日志操作">
+            {onToggleTrace && (
+              <button
+                type="button"
+                className={trace ? 'btn btn-ghost btn-xs btn-trace-on' : 'btn btn-ghost btn-xs'}
+                onClick={() => onToggleTrace(!trace)}
+                title="开启后在日志中打印每条 TCP/UDP/DNS 的域名与分流去向"
+              >
+                {trace ? 'Trace 开' : 'Trace 关'}
+              </button>
+            )}
             <button
               type="button"
-              className={trace ? 'btn btn-ghost btn-trace-on' : 'btn btn-ghost'}
-              onClick={() => onToggleTrace(!trace)}
-              title="开启后在日志中打印每条 TCP/UDP/DNS 的域名与分流去向"
+              className="btn btn-ghost btn-xs"
+              onClick={handleCopy}
+              disabled={visible.length === 0}
             >
-              {trace ? 'Trace 开' : 'Trace 关'}
+              {copied ? '已复制' : '复制'}
             </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={handleCopy}
-            disabled={visible.length === 0}
-          >
-            {copied ? '已复制' : '复制'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={handleExport}
-            disabled={visible.length === 0}
-          >
-            导出
-          </button>
-          {onClear && (
             <button
               type="button"
-              className="btn btn-ghost"
-              onClick={onClear}
-              disabled={logs.length === 0}
+              className="btn btn-ghost btn-xs"
+              onClick={handleExport}
+              disabled={visible.length === 0}
             >
-              清空
+              导出
             </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => {
-              if (paused || !autoScroll) {
-                scrollToBottom();
-              } else {
-                setPaused(true);
-              }
-            }}
-          >
-            {paused || !autoScroll ? '回到底部' : '暂停滚动'}
-          </button>
+            {onClear && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={onClear}
+                disabled={logs.length === 0}
+              >
+                清空
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => {
+                if (paused || !autoScroll) {
+                  scrollToBottom();
+                } else {
+                  setPaused(true);
+                }
+              }}
+            >
+              {paused || !autoScroll ? '回到底部' : '暂停'}
+            </button>
+          </div>
         </div>
       </div>
 

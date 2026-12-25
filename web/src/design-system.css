@@ -1,223 +1,7 @@
 /* ==========================================================================
  * 玻璃拟态 — 夜色里的光学 (Liquid Glass Optical Design System)
- * Default: Night Optics (Dark) + Toggleable Frosted Daylight (Light)
+ * Tokens are defined in ./tokens.css
  * ========================================================================== */
-
-:root,
-[data-theme='dark'] {
-  color-scheme: dark;
-
-  /* Core Optical Palette */
-  --color-night-deep: #060a13;
-  --color-night: #0b1322;
-  --color-night-steel: #16233a;
-  --color-moon-steel: #33517a;
-  --color-moonlight: #7c9cc4;
-  --color-champagne: #e4b863;
-  --color-glass-fill: rgba(255, 255, 255, 0.08);
-  --color-glass-raised: rgba(255, 255, 255, 0.14);
-  --color-glass-tile: rgba(255, 255, 255, 0.05);
-  --color-glass-nav: rgba(255, 255, 255, 0.04);
-  --color-glass-border: rgba(255, 255, 255, 0.15);
-  --color-glass-border-hover: rgba(255, 255, 255, 0.3);
-  --color-glass-border-soft: rgba(255, 255, 255, 0.1);
-
-  /* Typography */
-  --font-sans: 'Inter', 'SF Pro Display', 'Segoe UI Variable', 'PingFang SC', 'Microsoft YaHei UI',
-    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --mono: 'Inter', 'Cascadia Mono', 'JetBrains Mono', 'Consolas', monospace;
-
-  --text-display: 64px;
-  --leading-display: 1.05;
-  --tracking-display: -0.02em;
-  --text-heading: 40px;
-  --leading-heading: 1.15;
-  --tracking-heading: -0.01em;
-  --text-subheading: 24px;
-  --leading-subheading: 1.3;
-  --text-body-lg: 16px;
-  --leading-body-lg: 1.6;
-  --text-body: 14px;
-  --leading-body: 1.6;
-  --text-label: 12px;
-  --leading-label: 1.4;
-  --tracking-label: 0.14em;
-
-  /* Spacing & Radius */
-  --spacing-unit: 8px;
-  --spacing-8: 8px;
-  --spacing-16: 16px;
-  --spacing-24: 24px;
-  --spacing-32: 32px;
-  --spacing-48: 48px;
-  --spacing-64: 64px;
-
-  --radius-cards: 24px;
-  --radius-panels: 32px;
-  --radius-buttons: 16px;
-  --radius-inputs: 14px;
-  --radius-pills: 999px;
-
-  --radius-xl: 24px;
-  --radius-lg: 16px;
-  --radius-md: 16px;
-  --radius-sm: 14px;
-
-  /* Motion — Glass moves deliberately */
-  --ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-glass: 500ms;
-
-  /* Mapped Application Tokens */
-  --bg: var(--color-night);
-  --bg-subtle: var(--color-night-deep);
-  --sidebar-bg: var(--color-glass-nav);
-  --card: var(--color-glass-fill);
-  --card-solid: var(--color-night-steel);
-  --surface: var(--color-glass-tile);
-  --surface-hover: rgba(255, 255, 255, 0.11);
-
-  --line: var(--color-glass-border);
-  --line-strong: var(--color-glass-border-hover);
-  --line-soft: var(--color-glass-border-soft);
-
-  --text: #ffffff;
-  --text-dim: #dbe7f6;
-  --text-mute: var(--color-moonlight);
-
-  /* Semantic Status & Telemetry — 翡翠绿用于在线/下行，清透冰蓝用于上行/导航，香槟金严格留给主 CTA */
-  --emerald: #2dd4a8;
-  --emerald-hover: #1ec398;
-  --emerald-soft: rgba(45, 212, 168, 0.14);
-  --emerald-border: rgba(45, 212, 168, 0.34);
-
-  --lake: #5cc8ff;
-  --lake-soft: rgba(92, 200, 255, 0.14);
-  --lake-border: rgba(92, 200, 255, 0.34);
-
-  --warn: #e4b863;
-  --warn-soft: rgba(228, 184, 99, 0.12);
-  --warn-border: rgba(228, 184, 99, 0.32);
-
-  --bad: #f26b7a;
-  --bad-hover: #e55364;
-  --bad-soft: rgba(242, 107, 122, 0.14);
-  --bad-border: rgba(242, 107, 122, 0.36);
-
-  --up: var(--lake);
-  --down: var(--emerald);
-
-  /* Three-Layer Optical Elevation */
-  --shadow-card:
-    0 16px 40px rgba(3, 7, 18, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 -1px 0 rgba(2, 6, 16, 0.35);
-  --shadow-hover:
-    0 24px 64px rgba(3, 7, 18, 0.6),
-    inset 0 1px 0 rgba(255, 255, 255, 0.32),
-    inset 0 -1px 0 rgba(2, 6, 16, 0.35);
-  --shadow-tile:
-    0 10px 28px rgba(3, 7, 18, 0.32),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    inset 0 -1px 0 rgba(2, 6, 16, 0.28);
-
-  --ring: 0 0 0 2px var(--color-night-deep), 0 0 0 4px var(--color-champagne);
-
-  --hero-bg: var(--color-glass-fill);
-  --hero-connected-bg: rgba(255, 255, 255, 0.1);
-  --log-bg: rgba(6, 10, 19, 0.62);
-
-  --chart-up-start: rgba(92, 200, 255, 0.32);
-  --chart-up-end: rgba(92, 200, 255, 0.01);
-  --chart-down-start: rgba(45, 212, 168, 0.32);
-  --chart-down-end: rgba(45, 212, 168, 0.01);
-
-  --warn-text: #f3d28c;
-  --bad-text: #fda4af;
-  --ok-text: #6ee7c8;
-}
-
-[data-theme='light'] {
-  color-scheme: light;
-
-  --color-night-deep: #0b1322;
-  --color-night: #eef2f8;
-  --color-night-steel: #ffffff;
-  --color-moon-steel: #33517a;
-  --color-moonlight: #526f96;
-  --color-champagne: #c9922e;
-  --color-glass-fill: rgba(255, 255, 255, 0.62);
-  --color-glass-raised: rgba(255, 255, 255, 0.78);
-  --color-glass-tile: rgba(255, 255, 255, 0.48);
-  --color-glass-nav: rgba(255, 255, 255, 0.52);
-  --color-glass-border: rgba(11, 19, 34, 0.1);
-  --color-glass-border-hover: rgba(11, 19, 34, 0.2);
-  --color-glass-border-soft: rgba(11, 19, 34, 0.07);
-
-  --bg: #eef2f8;
-  --bg-subtle: #e4ebf4;
-  --sidebar-bg: var(--color-glass-nav);
-  --card: var(--color-glass-fill);
-  --card-solid: #ffffff;
-  --surface: var(--color-glass-tile);
-  --surface-hover: rgba(255, 255, 255, 0.8);
-
-  --line: var(--color-glass-border);
-  --line-strong: var(--color-glass-border-hover);
-  --line-soft: var(--color-glass-border-soft);
-
-  --text: #0b1322;
-  --text-dim: #263954;
-  --text-mute: #526f96;
-
-  --emerald: #059669;
-  --emerald-hover: #047857;
-  --emerald-soft: rgba(5, 150, 105, 0.11);
-  --emerald-border: rgba(5, 150, 105, 0.28);
-
-  --lake: #0284c7;
-  --lake-soft: rgba(2, 132, 199, 0.11);
-  --lake-border: rgba(2, 132, 199, 0.26);
-
-  --warn: #b9821e;
-  --warn-soft: rgba(201, 146, 46, 0.12);
-  --warn-border: rgba(201, 146, 46, 0.3);
-
-  --bad: #dc264c;
-  --bad-hover: #be123c;
-  --bad-soft: rgba(220, 38, 76, 0.09);
-  --bad-border: rgba(220, 38, 76, 0.25);
-
-  --up: #0284c7;
-  --down: #059669;
-
-  --shadow-card:
-    0 16px 40px rgba(11, 19, 34, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    inset 0 -1px 0 rgba(11, 19, 34, 0.06);
-  --shadow-hover:
-    0 24px 56px rgba(11, 19, 34, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    inset 0 -1px 0 rgba(11, 19, 34, 0.08);
-  --shadow-tile:
-    0 8px 24px rgba(11, 19, 34, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.88),
-    inset 0 -1px 0 rgba(11, 19, 34, 0.04);
-
-  --ring: 0 0 0 2px #eef2f8, 0 0 0 4px rgba(201, 146, 46, 0.65);
-
-  --hero-bg: var(--color-glass-fill);
-  --hero-connected-bg: rgba(255, 255, 255, 0.76);
-  --log-bg: rgba(255, 255, 255, 0.72);
-
-  --chart-up-start: rgba(2, 132, 199, 0.26);
-  --chart-up-end: rgba(2, 132, 199, 0.01);
-  --chart-down-start: rgba(5, 150, 105, 0.26);
-  --chart-down-end: rgba(5, 150, 105, 0.01);
-
-  --warn-text: #855809;
-  --bad-text: #9f1239;
-  --ok-text: #047857;
-}
 
 /* ==================== 背景光源层：冷蓝夜色为主 + 极克制的香槟微光 ==================== */
 body {
@@ -275,8 +59,8 @@ body {
 .sidebar {
   padding: 24px 16px 20px;
   background: var(--sidebar-bg);
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   border-right: 1px solid var(--line-soft);
 }
 
@@ -320,10 +104,10 @@ body {
   font-size: 14px;
   font-weight: 500;
   transition:
-    background var(--dur-glass) var(--ease),
-    color var(--dur-glass) var(--ease),
-    border-color var(--dur-glass) var(--ease),
-    box-shadow var(--dur-glass) var(--ease);
+    background var(--dur-ui) var(--ease),
+    color var(--dur-ui) var(--ease),
+    border-color var(--dur-ui) var(--ease),
+    box-shadow var(--dur-ui) var(--ease);
 }
 
 .nav-item:hover {
@@ -428,13 +212,11 @@ body {
   border: 1px solid var(--line);
   border-radius: var(--radius-cards);
   box-shadow: var(--shadow-card);
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
   transition:
-    background var(--dur-glass) var(--ease),
-    border-color var(--dur-glass) var(--ease),
-    box-shadow var(--dur-glass) var(--ease),
-    transform var(--dur-glass) var(--ease);
+    background var(--dur-ui) var(--ease),
+    border-color var(--dur-ui) var(--ease),
+    box-shadow var(--dur-ui) var(--ease),
+    transform var(--dur-ui) var(--ease);
 }
 
 .card:hover,
@@ -468,8 +250,8 @@ body {
   border-radius: var(--radius-panels);
   padding: 28px 32px;
   box-shadow: var(--shadow-card);
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   position: relative;
   overflow: hidden;
   transition:
@@ -571,12 +353,12 @@ body {
   border-radius: var(--radius-buttons);
   font-weight: 500;
   transition:
-    background var(--dur-glass) var(--ease),
-    border-color var(--dur-glass) var(--ease),
-    color var(--dur-glass) var(--ease),
-    box-shadow var(--dur-glass) var(--ease),
-    transform var(--dur-glass) var(--ease),
-    opacity var(--dur-glass) var(--ease);
+    background var(--dur-ui) var(--ease),
+    border-color var(--dur-ui) var(--ease),
+    color var(--dur-ui) var(--ease),
+    box-shadow var(--dur-ui) var(--ease),
+    transform var(--dur-ui) var(--ease),
+    opacity var(--dur-ui) var(--ease);
 }
 
 .btn-primary {
@@ -1220,8 +1002,21 @@ body {
   background: var(--log-bg);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-lg);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+.log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.log-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 /* ==================== 空状态、待机面板与告警 ==================== */
@@ -1262,8 +1057,8 @@ body {
 
 .alert {
   border-radius: var(--radius-lg);
-  backdrop-filter: blur(32px) saturate(180%);
-  -webkit-backdrop-filter: blur(32px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
 }
 
 .notice-warn,

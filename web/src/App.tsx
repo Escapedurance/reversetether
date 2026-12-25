@@ -380,8 +380,6 @@ export default function App() {
                       <span className={`tag ${running ? 'tag-ok' : 'tag-muted'}`}>
                         App 模式 · 免 Root
                       </span>
-                      <span className="tag tag-muted mono">RVTM 双通道</span>
-                      <span className="tag tag-muted mono">MTU 9000</span>
                     </div>
                   </div>
                   <p className="hero-desc">{heroDesc}</p>

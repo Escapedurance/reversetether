@@ -79,6 +79,7 @@ export function StatsPanel({ stats, samples, uptimeSecs, running, relayStatus, o
           <span className={`tag ${relayStatus.dotEnabled ? 'tag-ok' : 'tag-muted'}`}>
             {relayStatus.dotEnabled ? 'DoT 已启' : '明文 DNS'}
           </span>
+          <span className="tag tag-muted mono">RVTM · MTU 9000</span>
         </div>
       )}
 
