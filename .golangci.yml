@@ -44,7 +44,7 @@ linters:
         - (*golang.org/x/sys/windows/svc/mgr.Service).Close
   exclusions:
     paths:
-      - legacy/
+      - mobile/
     rules:
       - path: _test\.go
         linters:

@@ -411,11 +411,6 @@ func (s *Server) dnsServers() []string {
 	return buildDNSServers(s.upstreamDNS)
 }
 
-// queryTCP 通过 TCP 53 查询：报文前加 2 字节长度前缀。
-func queryTCP(ctx context.Context, server string, query []byte, timeout time.Duration) ([]byte, error) {
-	return queryTCPTarget(ctx, net.JoinHostPort(server, "53"), query, timeout)
-}
-
 func queryTCPTarget(ctx context.Context, target string, query []byte, timeout time.Duration) ([]byte, error) {
 	d := net.Dialer{Timeout: timeout}
 	conn, err := d.DialContext(ctx, "tcp", target)
@@ -451,11 +446,6 @@ func queryTCPTarget(ctx context.Context, target string, query []byte, timeout ti
 		return nil, fmt.Errorf("DNS 事务 ID 不匹配")
 	}
 	return resp, nil
-}
-
-// queryUDP 向单个 DNS 服务器发一次查询并等待应答。
-func queryUDP(ctx context.Context, server string, query []byte, timeout time.Duration) ([]byte, error) {
-	return queryUDPTarget(ctx, net.JoinHostPort(server, "53"), query, timeout)
 }
 
 func queryUDPTarget(ctx context.Context, target string, query []byte, timeout time.Duration) ([]byte, error) {

@@ -61,6 +61,7 @@ type fakeDevice struct {
 	launchNoStart bool
 	launchPort    int
 	launchDNS     string
+	launchKey     string
 
 	// snapshot 覆盖 Snapshot 的返回值；snapshotSet 为 false 时用 devices[0] 的默认值。
 	snapshot    adb.DeviceSnapshot
@@ -327,12 +328,13 @@ func (f *fakeDevice) InstallAPK(localPath string) error {
 	return nil
 }
 
-func (f *fakeDevice) LaunchTetherApp(pkg string, port int, dns string) (string, error) {
+func (f *fakeDevice) LaunchTetherApp(pkg string, port int, dns string, keyHex string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("LaunchTetherApp")
 	f.launchPort = port
 	f.launchDNS = dns
+	f.launchKey = keyHex
 	if f.launchErr != nil {
 		return "Error: Activity class {com.rvt.tether/.Main} does not exist.", f.launchErr
 	}

@@ -6,9 +6,8 @@
 # Do not add Chinese here.
 #
 #   .\build.ps1 desktop             build desktop app only
-#   .\build.ps1 device              build device-side standalone binaries
 #   .\build.ps1 ui                  build the web UI and sync it into internal/assets/dist
-#   .\build.ps1 all                 all of the above
+#   .\build.ps1 all                 build UI and desktop app
 #   .\build.ps1 all -Obfuscate      obfuscated build via garble (-literals -tiny -seed=random)
 param(
     [string]$Target = "all",
@@ -256,37 +255,7 @@ function Build-Desktop {
 }
 
 function Build-Device {
-    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-        throw "go not found. Install Go 1.27+, or put go.exe under $env:USERPROFILE\bin\gosdk\go\bin."
-    }
-    New-Item -ItemType Directory -Force -Path $Out | Out-Null
-    Write-Host "==> Building device-side binaries"
-    $env:CGO_ENABLED = "0"
-    foreach ($arch in @("arm64", "arm", "amd64")) {
-        Write-Host "    -> android/$arch"
-        if ($arch -eq "arm64") {
-            $env:CGO_ENABLED = "0"
-            $env:GOOS = "android"
-            $env:GOARCH = "arm64"
-            $env:CC = ""
-            Invoke-GoBuild -Ldflags "-s -w" -OutPath (Join-Path $Out "rvtdev-$arch") -Pkg "./cmd/rvtdev"
-            continue
-        }
-
-        # rvtdev uses zero CGO: static linux/arm and linux/amd64 ELFs run cleanly on Android without NDK.
-        $env:CGO_ENABLED = "0"
-        $env:GOOS = "linux"
-        $env:GOARCH = $arch
-        $env:CC = ""
-        if ($arch -eq "arm") { $env:GOARM = "7" }
-        Invoke-GoBuild -Ldflags "-s -w" -OutPath (Join-Path $Out "rvtdev-$arch") -Pkg "./cmd/rvtdev"
-        $env:GOARM = ""
-    }
-    foreach ($arch in @("arm64", "arm", "amd64")) {
-        $devBin = Join-Path $Out "rvtdev-$arch"
-        if (Test-Path $devBin) { Sync-DeployFile $devBin "rvtdev-$arch" }
-    }
-    Write-Host "    OK: $Out\rvtdev-*"
+    Write-Host "    SKIP: standalone root binary (cmd/rvtdev) has been retired; App mode APK lives under mobile/android." -ForegroundColor Yellow
 }
 
 # Record everything to build.log. When the build is triggered from start.vbs
@@ -306,8 +275,8 @@ try {
         "desktop" { Build-Desktop }
         "device"  { Build-Device }
         "ui"      { Build-Ui }
-        "all"     { Build-Ui; Build-Desktop; Build-Device }
-        default   { Write-Host "Usage: .\build.ps1 [desktop|device|ui|all]"; exit 2 }
+        "all"     { Build-Ui; Build-Desktop }
+        default   { Write-Host "Usage: .\build.ps1 [desktop|ui|all]"; exit 2 }
     }
 }
 catch {

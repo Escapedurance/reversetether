@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Escapedurance/reversetether/legacy/protocol"
+	"github.com/Escapedurance/reversetether/mobile/protocol"
 )
 
 // startServer 在随机端口上启动中继，返回监听地址。

@@ -2,9 +2,8 @@
 # 反向网络共享构建脚本。
 #
 #   ./build.sh desktop            编译电脑端桌面应用（产物 dist/rvt）
-#   ./build.sh device             编译设备端独立程序（产物 dist/rvtdev-<abi>）
 #   ./build.sh ui                 构建前端界面并同步到 internal/assets/dist
-#   ./build.sh all                全部
+#   ./build.sh all                构建前端与桌面应用
 #   OBFUSCATE=1 ./build.sh all    使用 garble 进行代码与字符串混淆构建
 set -euo pipefail
 
@@ -112,34 +111,15 @@ build_desktop() {
   echo "    完成: $OUT/rvt$(exe_suffix)"
 }
 
-# build_device 编译设备端独立程序（root 全隧道模式用）。
+# build_device 已随 Root 独立程序下线。
 build_device() {
-  need go
-  mkdir -p "$OUT"
-  echo "==> 编译设备端独立程序"
-  # arm64 可以纯 Go 静态编译；arm 与 amd64 需要 Android NDK 的交叉工具链。
-  for arch in arm64 arm amd64; do
-    echo "    -> android/$arch"
-    if [ "$arch" = "arm64" ]; then
-      CGO_ENABLED=0 GOOS=android GOARCH="$arch" \
-        go_build "-s -w" "$OUT/rvtdev-$arch" ./cmd/rvtdev
-    else
-      cc_bin="$(ndk_cc "$arch")"
-      [ -n "$cc_bin" ] || {
-        echo "    跳过 $arch：未找到 Android NDK 交叉编译器（$arch 需要 NDK 才能链接）" >&2
-        continue
-      }
-      CGO_ENABLED=1 GOOS=android GOARCH="$arch" CC="$cc_bin" \
-        go_build "-s -w" "$OUT/rvtdev-$arch" ./cmd/rvtdev
-    fi
-  done
-  echo "    完成: $OUT/rvtdev-*"
+  echo "    跳过: 独立 Root 设备端程序 (cmd/rvtdev) 已下线，App 模式工程位于 mobile/android"
 }
 
 case "${1:-all}" in
   desktop) build_desktop ;;
   device)  build_device ;;
   ui)      build_ui ;;
-  all)     build_ui; build_desktop; build_device ;;
-  *)       echo "用法: $0 [desktop|device|ui|all]"; exit 2 ;;
+  all)     build_ui; build_desktop ;;
+  *)       echo "用法: $0 [desktop|ui|all]"; exit 2 ;;
 esac

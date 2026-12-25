@@ -49,7 +49,7 @@ type device interface {
 	// 手机端 App。
 	HasPackage(pkg string) bool
 	InstallAPK(localPath string) error
-	LaunchTetherApp(pkg string, port int, dns string) (string, error)
+	LaunchTetherApp(pkg string, port int, dns string, keyHex string) (string, error)
 	APKRunning(pkg string) bool
 	ForceStopPackage(pkg string)
 	ForceStopPackageChecked(pkg string) error

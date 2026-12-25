@@ -45,7 +45,8 @@ class TetherService : VpnService() {
                 shuttingDown = false
                 val port = intent.getIntExtra(EXTRA_PORT, DEFAULT_PORT)
                 val dns = intent.getStringExtra(EXTRA_DNS) ?: TUN_IPV4
-                if (!startTunnel(port, dns)) {
+                val keyHex = intent.getStringExtra(EXTRA_KEY) ?: ""
+                if (!startTunnel(port, dns, keyHex)) {
                     shutdown()
                     return START_NOT_STICKY
                 }
@@ -55,7 +56,7 @@ class TetherService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun startTunnel(port: Int, dns: String): Boolean {
+    private fun startTunnel(port: Int, dns: String, keyHex: String = ""): Boolean {
         if (Core.running()) return true
 
         createChannel()
@@ -103,13 +104,24 @@ class TetherService : VpnService() {
             // 只能读到建立瞬间队列里的包，之后内核写入的数据再也读不到——
             // 表现为"隧道已连接"但上下行永远是 0，所有应用报无网络。
             val rawFd = pfd.detachFd()
-            Core.start(
-                rawFd.toLong(),
-                MTU.toLong(),
-                "127.0.0.1:$port",
-                "$TUN_IPV4/24",
-                "$TUN_IPV6/64",
-            )
+            if (keyHex.isNotEmpty()) {
+                Core.startWithKey(
+                    rawFd.toLong(),
+                    MTU.toLong(),
+                    "127.0.0.1:$port",
+                    "$TUN_IPV4/24",
+                    "$TUN_IPV6/64",
+                    keyHex,
+                )
+            } else {
+                Core.start(
+                    rawFd.toLong(),
+                    MTU.toLong(),
+                    "127.0.0.1:$port",
+                    "$TUN_IPV4/24",
+                    "$TUN_IPV6/64",
+                )
+            }
             // detach 之后 pfd 不再持有 fd，由 Go 侧负责关闭。
             tun = null
             TetherState.lastError = null
@@ -233,6 +245,7 @@ class TetherService : VpnService() {
         const val ACTION_STOP = "com.rvt.tether.action.STOP"
         const val EXTRA_PORT = "tunnel_port"
         const val EXTRA_DNS = "tunnel_dns"
+        const val EXTRA_KEY = "tunnel_key"
         const val EXTRA_AUTOSTART = "autostart"
 
         const val TUN_IPV4 = "10.66.0.1"
@@ -245,11 +258,14 @@ class TetherService : VpnService() {
         private const val CHANNEL_ID = "rvt_tunnel"
         private const val NOTIF_ID = 1001
 
-        fun startIntent(ctx: Context, port: Int, dns: String): Intent =
+        fun startIntent(ctx: Context, port: Int, dns: String, keyHex: String = ""): Intent =
             Intent(ctx, TetherService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_PORT, port)
                 putExtra(EXTRA_DNS, dns)
+                if (keyHex.isNotEmpty()) {
+                    putExtra(EXTRA_KEY, keyHex)
+                }
             }
 
         fun stopIntent(ctx: Context): Intent =

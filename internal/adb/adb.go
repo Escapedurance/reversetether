@@ -727,10 +727,14 @@ func (c *Client) InstallAPK(localPath string) error {
 // dns 必须是手机能访问到的上游 DNS（例如电脑探测到的 223.5.5.5），
 // 不能填 tun 自己的地址：那样所有查询都发给 tun 自身、无人应答，
 // 表现为应用全部"没有网络"，而链路看起来是连上的。
-func (c *Client) LaunchTetherApp(pkg string, port int, dns string) (string, error) {
+// keyHex 为可选的 64 字符十六进制 256-bit 会话密钥，用于启用 RVTS (AES-256-GCM) 加密认证。
+func (c *Client) LaunchTetherApp(pkg string, port int, dns string, keyHex string) (string, error) {
 	cmd := fmt.Sprintf(
 		"am start -n %s/.MainActivity --ei tunnel_port %d --es tunnel_dns %s --ez autostart true",
 		pkg, port, dns)
+	if keyHex != "" {
+		cmd += fmt.Sprintf(" --es tunnel_key %s", keyHex)
+	}
 	out, err := c.Shell(cmd)
 	return out, err
 }

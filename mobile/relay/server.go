@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Escapedurance/reversetether/legacy/protocol"
+	"github.com/Escapedurance/reversetether/mobile/protocol"
 )
 
 // Server 是隧道中继服务。

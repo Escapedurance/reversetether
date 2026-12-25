@@ -26,7 +26,6 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -164,12 +163,8 @@ func main() {
 
 	// 热点及相关网络策略（防火墙、DNS、有线 ICS、代理桥接）均是系统级状态，
 	// 退出时统一清理；只关闭由本程序开启的热点，用户自己在系统设置里开的热点不动。
-	hotspot.UpstreamDetector = app.DetectUpstream
-	var hotspotOwned atomic.Bool
-	stopOwnedHotspot := func() {
-		hotspot.Shutdown(hotspotOwned.Swap(false))
-	}
-	defer stopOwnedHotspot()
+	hsMgr := hotspot.NewManager(app.DetectUpstream)
+	defer hsMgr.Shutdown()
 
 	// 单实例控制分两层：
 	//
@@ -227,37 +222,28 @@ func main() {
 		},
 	)
 	srv.SetHotspot(webapi.HotspotOps{
-		Query:      hotspot.Query,
-		SaveConfig: hotspot.SaveConfig,
-		Start: func(c hotspot.Config) (hotspot.Status, error) {
-			st, err := hotspot.Start(c)
-			if err == nil && st.Running {
-				hotspotOwned.Store(true)
-			}
-			return st, err
-		},
-		Stop: func() (hotspot.Status, error) {
-			hotspotOwned.Store(false)
-			return hotspot.Stop()
-		},
-		SetClientBlocked:  hotspot.SetClientBlocked,
-		StartWired:        hotspot.StartWired,
-		StopWired:         hotspot.StopWired,
-		ConfigureProxy:    hotspot.ConfigureProxyBridge,
-		ConfigureDNS:      hotspot.ConfigureDNSProtection,
-		ConfigureSecurity: hotspot.ConfigureSecurity,
+		Query:             hsMgr.Query,
+		SaveConfig:        hsMgr.SaveConfig,
+		Start:             hsMgr.Start,
+		Stop:              hsMgr.Stop,
+		SetClientBlocked:  hsMgr.SetClientBlocked,
+		StartWired:        hsMgr.StartWired,
+		StopWired:         hsMgr.StopWired,
+		ConfigureProxy:    hsMgr.ConfigureProxyBridge,
+		ConfigureDNS:      hsMgr.ConfigureDNSProtection,
+		ConfigureSecurity: hsMgr.ConfigureSecurity,
 		Elevate: func() error {
-			if hotspot.IsAdmin() {
+			if hsMgr.IsAdmin() {
 				return nil
 			}
-			if err := hotspot.ElevateSelf(); err != nil {
+			if err := hsMgr.ElevateSelf(); err != nil {
 				return err
 			}
 			// 新提权实例已通过 UAC 启动，延迟片刻返回响应后退出当前普通进程，让提权实例无缝接管。
 			go func() {
 				time.Sleep(180 * time.Millisecond)
 				_ = mgr.Stop()
-				hotspot.Shutdown(false)
+				hsMgr.ShutdownWithoutStop()
 				srv.Close()
 				releaseInstance()
 				os.Exit(0)
@@ -293,7 +279,7 @@ func main() {
 	go func() {
 		<-sig
 		_ = mgr.Stop()
-		stopOwnedHotspot()
+		hsMgr.Shutdown()
 		srv.Close()
 		os.Exit(0)
 	}()

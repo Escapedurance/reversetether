@@ -15,13 +15,13 @@ web/dist/
 # 体积大、含第三方二进制，且每次构建都会变，不入库。
 /构建设备端/
 
-# 旧版 APK 实现（已归档，见 legacy/）
-/legacy/android/.gradle/
-/legacy/android/.idea/
-/legacy/android/build/
-/legacy/android/app/build/
-/legacy/android/app/libs/*.aar
-/legacy/android/local.properties
+# 手机端 Android APK 工程构建缓存与本机路径（mobile/android/）
+/mobile/android/.gradle/
+/mobile/android/.idea/
+/mobile/android/build/
+/mobile/android/app/build/
+/mobile/android/app/libs/*.aar
+/mobile/android/local.properties
 *.apk
 *.aar
 *.iml

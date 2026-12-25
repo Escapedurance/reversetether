@@ -27,6 +27,9 @@ func TestForcedAPKOnRootedDevice(t *testing.T) {
 	if got := f.callCount("LaunchTetherApp"); got != 1 {
 		t.Fatalf("LaunchTetherApp 调用了 %d 次，期望 1 次（应走 App 模式）", got)
 	}
+	if len(f.launchKey) != 64 {
+		t.Fatalf("期望向手机端透传 64 位十六进制会话密钥，实际长度=%d", len(f.launchKey))
+	}
 	if f.callCount("Push") != 0 || f.callCount("Chmod") != 0 {
 		t.Error("选了 App 模式却还在推送设备端程序")
 	}

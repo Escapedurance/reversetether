@@ -4,12 +4,13 @@
 [![Go](https://img.shields.io/badge/go-1.27%2B-blue)](https://go.dev)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-让 Android 手机通过 USB 借用电脑的网络上网。提供两种全隧道模式：
+让 Android 手机通过 USB 借用电脑的网络上网，并内置 Windows 分享 Wi-Fi / 虚拟路由套件。
 
-| 模式 | 手机端要求 | 覆盖范围 | 说明 |
+| 核心能力 | 要求 | 覆盖范围 | 说明 |
 | --- | --- | --- | --- |
-| **App 模式**（默认） | 装 `rvt-tether.apk`，无需 root | 全部应用，含 UDP / QUIC | 手机端 VpnService 建 tun，飞行模式可用，首次连接支持自动安装 |
-| **Root 模式** | 需要 root，无需装 App | 全部应用，含 UDP / QUIC | 设备端跑独立 ELF 程序建立 tun，**启用一次性密钥 AES-256-GCM 双向加密认证** |
+| **USB 反向共享（App 模式）** | 手机装 `rvt-tether.apk`，无需 root | 全部应用，含 UDP / QUIC | 手机端 `VpnService` 建 tun，飞行模式可用；每次会话生成一次性 256-bit 密钥支持 `RVTS` (AES-256-GCM) 加密协商 |
+| **分享 Wi-Fi（虚拟路由 v2）** | Windows 10/11（进阶功能按需提权） | 周边手机/主机/设备 | WinRT SoftAP / 自研虚拟路由、2.4/5/6GHz 频段、单设备禁网、局域网代理桥接、DoT/去广告 DNS、主机高危端口防护与有线网口共享 |
+| **无物理网适配（`xposed-fakenet`）** | 可选 LSPosed / Xposed 模块（同级目录 `../xposed-fakenet`） | 强校验物理网的 App/游戏 | 仅在反向共享隧道活跃且无物理网时向目标 App 伪装 Wi-Fi 状态，拔线或正常联网时透明 |
 
 界面是电脑上的桌面应用：Windows 下用 WebView2 嵌入独立窗口，其他平台回退到系统浏览器。
 
@@ -53,35 +54,20 @@ cd reversetether
 所以周期性的设备刷新不会弹出任何黑窗口——这是早期版本"黑窗反复闪"的根因。
 
 
-### App 模式（免 Root，默认推荐）
+### App 模式（免 Root，默认）
 
 1. 手机用数据线连电脑，开启「开发者选项 → USB 调试」，在手机上点「允许 USB 调试」
-2. 启动应用后选「App 模式」，点「连接共享」
+2. 启动应用后点击「开启共享」
 3. 若手机尚未安装 `rvt-tether.apk`，程序会自动推送安装；首次启动在手机上点一次「允许 VPN 授权」即可
+4. 电脑端每次启动会生成一次性 256-bit 随机密钥并透传给手机端启用 `RVTS` (AES-256-GCM) 双向加密认证；兼容旧版未升级 APK，设置环境变量 `RVT_REQUIRE_AUTH=1` 可强制拒绝明文连接
 
-手机端通过 `VpnService` 建立虚拟网卡，所有应用及 UDP / QUIC 流量均经 `adb reverse` 走电脑中继出网，**飞行模式或无 SIM 卡时同样可用**。
-
-### Root 模式（免安装，加密认证）
-
-设备需已 root（`su` 可用）。
-
-```bash
-./build.sh device        # 编译设备端程序 dist/rvtdev-<abi>
-# 需要代码与字符串混淆时：
-OBFUSCATE=1 ./build.sh all        # Windows 用 .\build.ps1 all -Obfuscate
-```
-
-然后在界面上选「Root 模式」，点「连接共享」。程序会：
-
-1. 为本次会话生成一次性 256-bit 随机密钥，以 `0600` 权限推送至 `/data/local/tmp/rvtdev.key`（`rvtdev` 读取后立即销毁）；
-2. 启动中继并强制开启 `RVTS`（AES-256-GCM）双向认证加密，拒绝本机或手机上其他非法应用直连中继端口；
-3. 设备端 `rvtdev` 建立 `/dev/net/tun` 并配置策略路由接管全部流量，停止时自动撤销路由。
-
-> **Root 模式的 DNS 限制**：Android 10 起 netd 的 `ndc resolver` 已被移除，Root 模式依赖物理网络（移动数据 / WiFi）提供 DNS 服务器地址；**飞行模式 / 没插卡 / WiFi 全关时请改用 App 模式**。
+手机端通过 `VpnService` 建立虚拟网卡，所有应用及 UDP / QUIC 流量均经 `adb reverse` 走电脑中继出网，支持智能分流 / 全局代理 / 纯直连三种路由策略，**飞行模式或无 SIM 卡时同样可用**（若部分应用/游戏在飞行模式下自行拒绝发包，可配合同级目录的 `xposed-fakenet` 模块）。
 
 ### 本地安全防护
 
 - **管理 API 令牌鉴权**：桌面端每次启动自动生成 256-bit 随机令牌，除极简单实例探活 `/api/health` 外，所有 `/api/*` 请求均校验 `X-RVT-Token` / `Authorization: Bearer` / `HttpOnly; SameSite=Strict` Cookie，并拦截非本机 Host（防 DNS 重绑定）与跨站请求（防 CSRF）。
+- **隧道加密认证（`RVTS`）**：支持基于每次会话随机 256-bit 密钥的 AES-256-GCM 分帧认证加密；默认向后兼容旧版 APK，设置 `RVT_REQUIRE_AUTH=1` 后强制拒绝未认证连接。
+- **热点零信任防护**：虚拟路由 v2 默认开启主机高危端口防护（SMB/RDP/WinRM）、可选访客隔离、上游 DoT 加密与防 DNS 重绑定拦截。
 - **代码混淆**：支持 Go `garble -literals -tiny -seed=random`、前端 Vite 生产压缩去 `console`/`debugger`/`sourcemap`、以及 `xposed-fakenet` R8 混淆。
 
 ---
@@ -89,23 +75,23 @@ OBFUSCATE=1 ./build.sh all        # Windows 用 .\build.ps1 all -Obfuscate
 ## 架构
 
 ```
-┌──────────── Android 设备 ────────────┐      ┌──────────── 电脑 ────────────┐
-│                                         │      │                                 │
-│  App 模式：rvt-tether.apk (VpnService)  │      │  rvt.exe                       │
-│  Root 模式：rvtdev（独立 ELF，需 root）  │      │    ├─ 隧道中继 (RVTS / RVTP)   │
-│    ├─ tun (10.66.0.1/24)                │      │    └─ WebAPI (Token 鉴权)      │
-│    ├─ pkg/tuncore (gVisor netstack)     │◄────►│  WebView2 窗口                 │
-│    └─ 每流一条隧道 TCP ──────────────────┼─adb─►│    └─ React 界面 (SSE 实时)    │
-└─────────────────────────────────────────┘ reverse└─────────────────────────────┘
+┌──────────── Android 设备 ────────────┐      ┌──────────── 电脑 ────────────────────┐
+│                                      │      │                                      │
+│  rvt-tether.apk (VpnService)         │      │  rvt.exe                             │
+│    ├─ tun (10.66.0.1/24, MTU 9000)   │      │    ├─ 隧道中继 (RVTS / RVTM / RVTP)  │
+│    ├─ pkg/tuncore (gVisor netstack)  │◄────►│    ├─ 热点虚拟路由 v2 (hotspot)      │
+│    └─ 可选 xposed-fakenet 伪装 Wi-Fi  ├─adb─►│    └─ WebAPI (Token + Cookie 鉴权)   │
+└──────────────────────────────────────┘reverse│  WebView2 窗口 → React 界面 (SSE)    │
+                                              └──────────────────────────────────────┘
 ```
 
 ### 共享数据面与隧道协议（`pkg/tuncore` + `internal/protocol`）
 
-App 模式与 Root 模式共享同一套基于 gVisor netstack 的用户态协议栈（`pkg/tuncore`），
-采用「每条流一条独立 TCP 连接」设计，避开多路复用的队头阻塞。
+基于 gVisor netstack 的用户态协议栈（`pkg/tuncore`），支持多路复用（`RVTM`）与加密认证（`RVTS`）：
 
-- **加密协议（`RVTS` v2，Root 模式强制启用）**：使用每次会话随机生成的 256-bit 密钥 + 双方随机 Nonce 派生独立上下行密钥，握手头与后续全量数据流均经 AES-256-GCM 分帧认证加密。
-- **兼容协议（`RVTP` v1，当前预编译 APK 使用）**：4 字节魔数 `"RVTP"` + 版本 + 协议号 + 地址族 + 目标地址/端口。
+- **加密协议（`RVTS` v2）**：使用每次会话随机生成的 256-bit 密钥 + 双方随机 Nonce 派生独立上下行密钥，握手头与后续全量数据流均经 AES-256-GCM 分帧认证加密。
+- **多路复用（`RVTM`）**：在单条底层 TCP 连接上复用多条逻辑流，降低 `adb reverse` 建拆连接开销。
+- **兼容协议（`RVTP` v1）**：4 字节魔数 `"RVTP"` + 版本 + 协议号 + 地址族 + 目标地址/端口。
 
 ---
 
@@ -114,26 +100,27 @@ App 模式与 Root 模式共享同一套基于 gVisor netstack 的用户态协�
 ```
 reversetether/
 ├── cmd/
-│   ├── rvt/                电脑端桌面应用入口
-│   └── rvtdev/             设备端独立程序（GOOS=android，root 全隧道用）
+│   └── rvt/                电脑端桌面应用入口（守护进程、托盘、WebView2、热更新）
 ├── internal/
-│   ├── adb/                adb 封装：设备枚举、端口反转、系统代理、root 检测
-│   ├── api/                前后端数据契约（State/Config/Stats/LogEntry）
-│   ├── app/                编排层：模式管理、会话生命周期、状态聚合
+│   ├── adb/                adb 封装：设备枚举、端口反转、APK 管理、进程状态检测
+│   ├── api/                前后端数据契约（State/Config/Stats/LogEntry）及契约同步单测
+│   ├── app/                编排层：会话生命周期、上游代理探测、链路诊断、附件校验
 │   ├── assets/             内嵌前端构建产物
-│   ├── devcore/            设备端数据面：gVisor netstack + 隧道转发
+│   ├── autostart/          Windows 开机自启（注册表读写与安全软件回滚复核）
+│   ├── hotspot/            Windows 分享 Wi-Fi / 虚拟路由 v2（WinRT/SoftAP/NAT/DHCP/DoT/防火墙/ICS）
 │   ├── logs/               日志总线（历史 + 实时广播）
+│   ├── loopback/           本机回环/端口辅助检测
 │   ├── netdns/             上游 DNS 探测（Windows 走 GetAdaptersAddresses）
-│   ├── protocol/           隧道握手与帧格式
-│   ├── proxy/              HTTP 代理 + SOCKS5 代理
-│   ├── relay/              电脑端隧道中继
-│   ├── tun/                tun 设备创建与策略路由（Linux/Android）
-│   ├── ui/                 桌面窗口（Windows WebView2 / 其他平台浏览器）
-│   └── webapi/             界面后端：REST + SSE
-├── web/                    前端源码（Vite + React + TypeScript）
-├── legacy/                 手机端 App 的 Go 核心（gomobile 编译成 core.aar）+ 旧版 APK 工程，
-│                           独立 module。App 模式的数据面就在这里，不是纯参考代码
-├── .github/workflows/      CI：gofmt / vet / build / test + 前端类型检查
+│   ├── protocol/           隧道握手、AES-256-GCM 加密（RVTS）与多路复用（RVTM）
+│   ├── relay/              电脑端隧道中继（TCP/UDP/ICMP、智能分流、DoT 连接池、动态代理探活）
+│   ├── ui/                 桌面窗口（Windows WebView2 / 托盘 / 单实例互斥体）
+│   └── webapi/             界面后端：REST + SSE + Token/CSRF/防重绑定防护
+├── pkg/
+│   └── tuncore/            共享用户态协议栈（gVisor netstack + 隧道转发）
+├── web/                    前端源码（Vite + React 19 + TypeScript）
+├── mobile/                 手机端 App 的 Go 核心（gomobile 编译成 core.aar）+ Android APK 工程，
+│                           独立 module，承载 App 模式的数据面与 VpnService 客户端
+├── .github/workflows/      CI：gofmt / vet / golangci-lint / build / test + 前端类型检查
 ├── build.sh / build.ps1    构建脚本
 └── start.vbs / start.cmd / start.sh   启动器（start.vbs 无窗口，Windows 推荐）
 ```

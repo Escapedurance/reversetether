@@ -789,7 +789,7 @@ func (s *Server) handle(conn net.Conn) {
 			}
 			return
 		}
-		defer sess.Close()
+		defer func() { _ = sess.Close() }()
 		for {
 			st, err := sess.AcceptStream()
 			if err != nil {

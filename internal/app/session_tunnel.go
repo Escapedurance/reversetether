@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/Escapedurance/reversetether/internal/api"
 	"github.com/Escapedurance/reversetether/internal/logs"
 	"github.com/Escapedurance/reversetether/internal/netdns"
+	"github.com/Escapedurance/reversetether/internal/protocol"
 	"github.com/Escapedurance/reversetether/internal/relay"
 )
 
@@ -128,6 +130,15 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 		Hub:           m.hub,
 	})
 	srv.SetBlockedPort(m.getControlPort())
+	sessionKey, err := protocol.GenerateKey()
+	if err != nil {
+		cancel()
+		client.RemoveReverse(cfg.Port)
+		return nil, fmt.Errorf("生成隧道会话密钥失败: %w", err)
+	}
+	requireAuth := os.Getenv("RVT_REQUIRE_AUTH") == "1"
+	srv.SetAuthKey(sessionKey, requireAuth)
+	sessionKeyHex := hex.EncodeToString(sessionKey)
 	m.attachRelayUpstream(srv, cfg)
 	errCh := make(chan error, 1)
 	go func() {
@@ -143,7 +154,7 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 	}
 
 	m.hub.Info("正在启动手机端 App（首次会弹出 VPN 授权，请在手机上点「确定」）...")
-	if out, err := client.LaunchTetherApp(apkPackage, cfg.Port, dnsAddr); err != nil {
+	if out, err := client.LaunchTetherApp(apkPackage, cfg.Port, dnsAddr, sessionKeyHex); err != nil {
 		cancel()
 		if srvErr := <-errCh; srvErr != nil {
 			m.hub.Warn("停止中继时返回错误: %v", srvErr)
@@ -189,7 +200,11 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 	}
 	go sess.watchReverse()
 
-	m.hub.Info("全隧道已启动（手机端 App 模式），中继监听 127.0.0.1:%d，上游 DNS %s", cfg.Port, dnsAddr)
+	authMode := "RVTS 加密协商（兼容旧版 APK，设 RVT_REQUIRE_AUTH=1 可强制加密）"
+	if requireAuth {
+		authMode = "RVTS 强制 AES-256-GCM 双向认证"
+	}
+	m.hub.Info("全隧道已启动（手机端 App 模式），中继监听 127.0.0.1:%d，上游 DNS %s，安全模式：%s", cfg.Port, dnsAddr, authMode)
 	return sess, nil
 }
 

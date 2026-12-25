@@ -84,10 +84,10 @@ type Manager struct {
 	starting   bool
 	manualStop bool
 	lastErr    string
-	started  time.Time
-	session  session
-	devices  []adb.Device
-	selected string
+	started    time.Time
+	session    session
+	devices    []adb.Device
+	selected   string
 
 	// detailTries 记录每台设备读取详细信息的失败次数，
 	// 避免读不到就无限重试（每次重试都要跑 adb shell）。
@@ -797,21 +797,7 @@ func normalizeStartRequest(req api.StartRequest) api.Config {
 }
 
 func configToStartRequest(cfg api.Config) api.StartRequest {
-	return api.StartRequest{
-		Mode:          cfg.Mode,
-		Port:          cfg.Port,
-		DNS:           cfg.DNS,
-		WaitSec:       cfg.WaitSec,
-		Serial:        cfg.Serial,
-		RouteMode:     cfg.RouteMode,
-		ProxyAddr:     cfg.ProxyAddr,
-		UDPDirect:     cfg.UDPDirect,
-		AllowQUIC:     cfg.AllowQUIC,
-		DirectDomains: cfg.DirectDomains,
-		ProxyDomains:  cfg.ProxyDomains,
-		AutoConnect:   cfg.AutoConnect,
-		Trace:         cfg.Trace,
-	}
+	return api.StartRequest(cfg)
 }
 
 // Start 按指定模式启动共享。

@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingPort = TetherService.DEFAULT_PORT
     private var pendingDns = TetherService.TUN_IPV4
+    private var pendingKey = ""
 
     /** VPN 授权结果回调。系统只在首次请求时弹窗。 */
     private val vpnPermission =
@@ -85,6 +86,7 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         pendingPort = intent.getIntExtra(TetherService.EXTRA_PORT, TetherService.DEFAULT_PORT)
         pendingDns = intent.getStringExtra(TetherService.EXTRA_DNS) ?: TetherService.TUN_IPV4
+        pendingKey = intent.getStringExtra(TetherService.EXTRA_KEY) ?: ""
         val autostart = intent.getBooleanExtra(TetherService.EXTRA_AUTOSTART, false)
         if (autostart && !TetherState.running) {
             toggle()
@@ -111,6 +113,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchService() {
-        startForegroundService(TetherService.startIntent(this, pendingPort, pendingDns))
+        startForegroundService(TetherService.startIntent(this, pendingPort, pendingDns, pendingKey))
     }
 }
