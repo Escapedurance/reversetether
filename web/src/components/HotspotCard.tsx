@@ -1,23 +1,20 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { formatBytes, formatRate } from '../format';
+import { formatRate } from '../format';
 import type { HotspotBackend } from '../hooks/useHotspot';
 import {
   BAND_FULL_LABELS,
-  BAND_LABELS,
-  clientKind,
   evaluatePasswordStrength,
   generateRandomSSID,
   generateStrongPassword,
-  PASSWORD_MAX,
-  PASSWORD_MIN,
-  PROFILE_TYPE_LABELS,
-  QUICK_EMOJIS,
   SSID_MAX_BYTES,
   utf8Bytes,
   validate,
   type DrawerKey,
 } from './hotspot/helpers';
-import { DeviceKindIcon, EyeIcon, ShieldIcon, WifiIcon } from './hotspot/icons';
+import { ShieldIcon, WifiIcon } from './hotspot/icons';
+import { HotspotClientsCard } from './hotspot/HotspotClientsCard';
+import { HotspotConfigPanel } from './hotspot/HotspotConfigPanel';
+import { HotspotMiniCard } from './hotspot/HotspotMiniCard';
 import { HotspotSidePanel } from './hotspot/HotspotSidePanel';
 
 interface Props {
@@ -140,6 +137,7 @@ export const HotspotCard = memo(function HotspotCard({ hotspot, compact = false,
     () => (status?.supportedBands?.length ? status.supportedBands : ['auto', '2.4', '5']),
     [status?.supportedBands],
   );
+  const passStrength = useMemo(() => evaluatePasswordStrength(password), [password]);
 
   const copyText = (key: string, text: string) => {
     if (!text) return;
@@ -247,86 +245,24 @@ export const HotspotCard = memo(function HotspotCard({ hotspot, compact = false,
     copyText('bundle', lines.join('\n'));
   };
 
-  /* ==================== 首页紧凑卡片（总览控制台） ==================== */
   if (compact) {
-    const bandTag = BAND_LABELS[status?.band || 'auto'] || '自动';
-    const traffic = status?.traffic;
     return (
-      <section className={`card hotspot-mini${running ? ' on' : ''}`}>
-        <div className="hotspot-mini-top">
-          <div className="hotspot-mini-id">
-            <span className={`hotspot-badge ${busy ? 'busy' : running ? 'on' : ''}`}>
-              <WifiIcon />
-            </span>
-            <div className="hotspot-mini-text">
-              <div className="hotspot-mini-title-row">
-                <h2 className="card-title">分享 WiFi</h2>
-                <span
-                  role="status"
-                  aria-atomic="true"
-                  className={`tag ${running ? 'tag-ok' : 'tag-muted'}`}
-                >
-                  {busy ? '切换中…' : running ? `${clients}/${maxClients} 台` : '未开启'}
-                </span>
-                {running && status?.band && status.band !== 'auto' && (
-                  <span className="tag tag-info">{bandTag}</span>
-                )}
-              </div>
-              <p className="hotspot-mini-sub">
-                {!supported
-                  ? status?.error || '当前电脑不支持分享 WiFi'
-                  : running
-                    ? `${status?.ssid || '系统热点'} · ↓ ${formatRate(traffic?.downSpeed ?? 0)} · ↑ ${formatRate(traffic?.upSpeed ?? 0)}`
-                    : status?.ssid
-                      ? `预设热点：${status.ssid}`
-                      : '将电脑网络广播为无线热点'}
-              </p>
-            </div>
-          </div>
-
-          {supported && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={running}
-              aria-label="分享 WiFi 开关"
-              className={`switch${running ? ' on' : ''}`}
-              disabled={busy || status === null}
-              onClick={toggle}
-            >
-              <span className="switch-knob" />
-            </button>
-          )}
-        </div>
-
-        {shownError && (
-          <div className="hotspot-inline-error" role="alert">
-            {shownError}
-          </div>
-        )}
-
-        {onOpenFull && (
-          <div className="hotspot-mini-foot">
-            <span className="hotspot-mini-hint">
-              {status?.dns?.active && status.dns.adBlock
-                ? `去广告已拦截 ${status.dns.blockedQueries} 次`
-                : status?.proxyBridge?.running
-                  ? `代理共享 ${status.proxyBridge.listenAddr}`
-                  : '扫码直连 · 设备管控 · 网络增强'}
-            </span>
-            <button type="button" className="hotspot-link-btn" onClick={onOpenFull}>
-              无线中枢 →
-            </button>
-          </div>
-        )}
-      </section>
+      <HotspotMiniCard
+        status={status}
+        running={running}
+        supported={supported}
+        busy={busy}
+        clients={clients}
+        maxClients={maxClients}
+        shownError={shownError}
+        onToggle={toggle}
+        onOpenFull={onOpenFull}
+      />
     );
   }
 
-  /* ==================== 独立「分享 WiFi」空间双栏 Bento 工作台 ==================== */
   const ssidBytes = utf8Bytes(trimmedSsid);
   const passChars = Array.from(password).length;
-  const passStrength = useMemo(() => evaluatePasswordStrength(password), [password]);
   const traffic = status?.traffic;
   const dns = status?.dns;
   const proxy = status?.proxyBridge;
@@ -484,297 +420,53 @@ export const HotspotCard = memo(function HotspotCard({ hotspot, compact = false,
 
       {/* 2. 主体空间双栏 Bento 工作台 */}
       <div className="ws-bento">
-        {/* ==================== 左主栏：配置/实时遥测 + 在线设备 ==================== */}
         <div className="ws-col-main">
-          {/* 左上：未开启时直接编辑配置；开启后切换为精简遥测与凭证条 */}
-          <section className="card ws-panel">
-            <div className="card-head">
-              <h3 className="card-title">{running ? '当前广播概况' : '无线参数配置'}</h3>
-              {running ? (
-                <span className="card-note">停止广播后可修改网络名、密码或频段</span>
-              ) : (
-                <div className="ws-config-head-actions">
-                  <button
-                    type="button"
-                    className="btn-inline btn-inline-accent"
-                    disabled={busy || savingConfig || !supported}
-                    onClick={handleRandomCredentials}
-                    title="同时生成并自动保存随机热点账号与 20 位高熵防破解密码"
-                  >
-                    一键随机账号密码
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={busy || savingConfig || !supported || Boolean(formError)}
-                    onClick={handleSaveConfig}
-                  >
-                    {savingConfig ? '保存中…' : savedTip ? '已保存 ✓' : '保存配置'}
-                  </button>
-                </div>
-              )}
-            </div>
+          <HotspotConfigPanel
+            status={status}
+            running={running}
+            supported={supported}
+            busy={busy}
+            savingConfig={savingConfig}
+            savedTip={savedTip}
+            formError={formError}
+            traffic={traffic}
+            router={router}
+            security={security}
+            dns={dns}
+            profiles={profiles}
+            supportedBands={supportedBands}
+            sourceId={sourceId}
+            setSourceId={setSourceId}
+            band={band}
+            setBand={setBand}
+            ssid={ssid}
+            setSsid={setSsid}
+            ssidBytes={ssidBytes}
+            password={password}
+            setPassword={setPassword}
+            passChars={passChars}
+            passStrength={passStrength}
+            reveal={reveal}
+            setReveal={setReveal}
+            onSaveConfig={handleSaveConfig}
+            onRandomCredentials={handleRandomCredentials}
+            onRandomSsid={handleRandomSsid}
+            onRandomPassword={handleRandomPassword}
+            onAppendEmoji={appendEmoji}
+          />
 
-            {running ? (
-              <div className="ws-live-grid">
-                <div className="ws-live-tile down">
-                  <span className="ws-live-lbl">↓ 客户端下行</span>
-                  <strong className="ws-live-val mono">{formatRate(traffic?.downSpeed ?? 0)}</strong>
-                  <span className="ws-live-sub mono">累计 {formatBytes(traffic?.bytesRecv ?? 0)}</span>
-                </div>
-                <div className="ws-live-tile up">
-                  <span className="ws-live-lbl">↑ 客户端上行</span>
-                  <strong className="ws-live-val mono">{formatRate(traffic?.upSpeed ?? 0)}</strong>
-                  <span className="ws-live-sub mono">累计 {formatBytes(traffic?.bytesSent ?? 0)}</span>
-                </div>
-                <div className="ws-live-tile neutral">
-                  <span className="ws-live-lbl">自研路由 v2 引擎</span>
-                  <strong className="ws-live-val mono">
-                    {router && router.dnsAvgLatencyMs > 0
-                      ? `DNS ${router.dnsAvgLatencyMs < 1 ? '<1' : router.dnsAvgLatencyMs.toFixed(1)} ms`
-                      : router?.dnsDoTActive
-                        ? 'DoT 加密就绪'
-                        : '健康运行'}
-                  </strong>
-                  <span className="ws-live-sub">
-                    {[
-                      router?.dnsCacheHits ? `缓存命中 ${router.dnsCacheHits}` : null,
-                      security.encryptedDns ? 'DoT 加密' : null,
-                      security.hostShield ? '主机防护' : null,
-                      security.guestIsolation ? '访客隔离' : null,
-                      dns?.active && dns.adBlock ? `拦截 ${dns.blockedQueries} 广告` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || '智能竞速 DNS · 自适应 MTU · 自愈守护'}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="ws-config-stack">
-                <div className="ws-config-row">
-                  <label className="field">
-                    <span className="field-label-row">
-                      <span className="field-label">共享来源网络</span>
-                      <span className="field-counter">{profiles.length} 个可用</span>
-                    </span>
-                    <select
-                      className="select"
-                      value={sourceId}
-                      disabled={busy || !supported}
-                      onChange={(e) => setSourceId(e.target.value)}
-                    >
-                      <option value="">自动</option>
-                      {profiles.map((p) => (
-                        <option key={p.id} value={p.id} disabled={!p.sharable}>
-                          {`[${PROFILE_TYPE_LABELS[p.type] || p.type}] ${p.name}${p.adapterName && p.adapterName !== p.name ? ` · ${p.adapterName}` : ''}${!p.sharable ? '（受限）' : ''}`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <div className="field">
-                    <span className="field-label-row">
-                      <span className="field-label">发射频段</span>
-                      <span className="field-counter">{BAND_FULL_LABELS[band || 'auto'] || '自动'}</span>
-                    </span>
-                    <div className="ws-seg" role="radiogroup" aria-label="发射频段">
-                      {(['auto', '2.4', '5', '6'] as const).map((b) => {
-                        const avail = supportedBands.includes(b);
-                        const active = (band || 'auto') === b;
-                        return (
-                          <button
-                            key={b}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            className={`ws-seg-btn${active ? ' active' : ''}`}
-                            disabled={busy || !supported || !avail}
-                            onClick={() => setBand(b)}
-                            title={avail ? BAND_FULL_LABELS[b] : '无线网卡不支持此频段'}
-                          >
-                            {BAND_LABELS[b]}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="ws-config-row">
-                  <label className="field">
-                    <span className="field-label-row">
-                      <span className="field-label">热点名称 (SSID)</span>
-                      <span className="ws-pass-meta">
-                        <button
-                          type="button"
-                          className="btn-inline btn-inline-accent"
-                          disabled={busy || !supported}
-                          onClick={handleRandomSsid}
-                          title="生成随机热点账号（不暴露电脑名）"
-                        >
-                          随机账号
-                        </button>
-                        <span className={`field-counter mono${ssidBytes > SSID_MAX_BYTES ? ' bad' : ''}`}>
-                          {ssidBytes}/{SSID_MAX_BYTES} B
-                        </span>
-                      </span>
-                    </span>
-                    <input
-                      type="text"
-                      className="input"
-                      placeholder={status?.ssid ? `留空沿用：${status.ssid}` : '输入中文、英文、Emoji 或点击随机账号'}
-                      value={ssid}
-                      disabled={busy || !supported}
-                      onChange={(e) => setSsid(e.target.value)}
-                    />
-                    <div className="ws-emoji-row">
-                      {QUICK_EMOJIS.map((em) => (
-                        <button
-                          key={em}
-                          type="button"
-                          className="ws-emoji"
-                          disabled={busy || !supported}
-                          onClick={() => appendEmoji(em)}
-                          title={`添加 ${em}`}
-                        >
-                          {em}
-                        </button>
-                      ))}
-                    </div>
-                  </label>
-
-                  <label className="field">
-                    <span className="field-label-row">
-                      <span className="field-label">连接密码</span>
-                      <span className="ws-pass-meta">
-                        <button
-                          type="button"
-                          className="btn-inline btn-inline-accent"
-                          disabled={busy || !supported}
-                          onClick={handleRandomPassword}
-                          title="生成 20 位含大小写、数字与符号的高熵防破解密码"
-                        >
-                          随机防破解密码
-                        </button>
-                        <span
-                          className={`field-counter mono${
-                            passChars > 0 && (passChars < PASSWORD_MIN || passChars > PASSWORD_MAX) ? ' bad' : ''
-                          }`}
-                        >
-                          {passChars}/{PASSWORD_MAX}
-                        </span>
-                      </span>
-                    </span>
-                    <div className="input-wrap">
-                      <input
-                        type={reveal ? 'text' : 'password'}
-                        className="input input-with-btn"
-                        placeholder={status?.passphrase ? '留空沿用系统密码' : '8 至 63 位字符，推荐随机防破解密码'}
-                        value={password}
-                        disabled={busy || !supported}
-                        onChange={(e) => setPassword(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="input-eye"
-                        onClick={() => setReveal((v) => !v)}
-                        aria-label={reveal ? '隐藏密码' : '显示密码'}
-                      >
-                        <EyeIcon open={reveal} />
-                      </button>
-                    </div>
-                    <div className="ws-pass-foot">
-                      {passStrength ? (
-                        <span className={`ws-strength ${passStrength.level}`}>
-                          {passStrength.label} · {passStrength.bits} bit
-                        </span>
-                      ) : (
-                        <span className="field-hint">仅写入内存/系统热点配置，不额外明文落盘</span>
-                      )}
-                    </div>
-                  </label>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* 左下：已接入设备实时管控列表 */}
-          <section className="card ws-panel ws-clients-card">
-            <div className="card-head">
-              <div className="ws-head-left">
-                <h3 className="card-title">已接入设备</h3>
-                <span className={`tag ${clients > 0 ? 'tag-ok' : 'tag-muted'}`}>
-                  {clients} / {maxClients} 台
-                </span>
-              </div>
-              <span className="card-note">
-                {isAdmin ? '支持按设备实时暂停 / 恢复上网' : '显示在线设备信息；解锁高阶后可单设备禁网'}
-              </span>
-            </div>
-
-            {!running ? (
-              <div className="ws-empty">
-                <p className="ws-empty-title">开启热点后，接入设备会实时出现在这里</p>
-                <p className="ws-empty-sub">自动识别设备名称、局域网 IP、MAC 地址与硬件厂商</p>
-              </div>
-            ) : clientList.length === 0 ? (
-              <div className="ws-empty">
-                <p className="ws-empty-title">等待设备连入…</p>
-                <p className="ws-empty-sub">用手机相机扫描右侧「Wi-Fi 通行证」二维码即可一键连接</p>
-              </div>
-            ) : (
-              <div className="ws-client-list">
-                {clientList.map((c) => {
-                  const kind = clientKind(c);
-                  return (
-                    <div key={c.mac || c.ip} className={`ws-client-item${c.blocked ? ' blocked' : ''}`}>
-                      <span className={`ws-client-avatar ${c.blocked ? 'blocked' : ''}`}>
-                        <DeviceKindIcon kind={kind} />
-                      </span>
-
-                      <div className="ws-client-body">
-                        <div className="ws-client-top">
-                          <span className="ws-client-name">{c.hostName || c.vendor || '未知设备'}</span>
-                          {c.vendor && <span className="ws-vendor-chip">{c.vendor}</span>}
-                          {c.blocked && <span className="tag tag-warn">已禁网</span>}
-                        </div>
-                        <div className="ws-client-sub mono">
-                          <span>{c.ip || 'DHCP 分配中…'}</span>
-                          <span className="ws-sep">·</span>
-                          <span>{c.mac}</span>
-                        </div>
-                      </div>
-
-                      <div className="ws-client-ctrl">
-                        {isAdmin ? (
-                          <button
-                            type="button"
-                            className={`ws-access-btn${c.blocked ? ' blocked' : ''}`}
-                            disabled={busy || !c.ip}
-                            onClick={() => void setClientBlocked(c.mac, c.ip, !c.blocked)}
-                          >
-                            {c.blocked ? '恢复上网' : '禁止上网'}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="ws-access-btn ghost"
-                            disabled={busy}
-                            onClick={() => void handleElevate()}
-                          >
-                            提权管控
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+          <HotspotClientsCard
+            running={running}
+            busy={busy}
+            isAdmin={isAdmin}
+            clients={clients}
+            maxClients={maxClients}
+            clientList={clientList}
+            onSetClientBlocked={setClientBlocked}
+            onElevate={handleElevate}
+          />
         </div>
 
-        {/* ==================== 右辅栏：常驻 Wi-Fi 扫码通行证 + 4 条可折叠增强抽屉 ==================== */}
         <HotspotSidePanel
           running={running}
           busy={busy}
