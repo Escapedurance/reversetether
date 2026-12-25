@@ -100,6 +100,53 @@ jobs:
         working-directory: web
         run: npm run typecheck
 
+      - name: 单元测试
+        working-directory: web
+        run: npm test
+
       - name: 构建
         working-directory: web
         run: npm run build
+
+  android:
+    name: Android APK 构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+          cache-dependency-path: mobile/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: 构建 Go 核心 (core.aar)
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_DIR="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n1)"
+          if [ -z "${NDK_DIR}" ]; then
+            echo "未找到 Android NDK" >&2
+            exit 1
+          fi
+          export ANDROID_NDK_HOME="${NDK_DIR}"
+          export PATH="$(go env GOPATH)/bin:${PATH}"
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+          mkdir -p android/app/libs
+          gomobile bind -target=android/arm64 -androidapi 26 -o android/app/libs/core.aar ./core
+
+      - name: 编译 Debug APK
+        working-directory: mobile/android
+        run: gradle assembleDebug --no-daemon
