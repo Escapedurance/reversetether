@@ -46,24 +46,47 @@ func (m *Manager) warnPhoneNetwork(client device) {
 	}
 }
 
-// attachRelayUpstream 给中继接上本机代理，并注册运行期补接的回调。
-func (m *Manager) attachRelayUpstream(srv *relay.Server) {
-	if os.Getenv("RVT_NO_UPSTREAM") == "" {
-		if up := DetectUpstream(); up != "" {
-			srv.SetUpstream(up)
-			srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
-			m.hub.Info("中继将经本机代理 %s 访问外网，DNS 走 DoT (%s)", up, cleanDoTName)
-		} else {
-			m.hub.Warn("暂时没检测到本机代理（Clash / V2Ray 等）：先按直连处理，境外站点可能超时；" +
-				"中继每 30 秒复查一次，代理起来后会自动接上，不用重启共享")
-		}
-		srv.SetUpstreamProbe(DetectUpstream)
-		srv.SetUpstreamAttached(func(string) {
-			srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
-			m.hub.Info("DNS 已切换到 DoT (%s)：境外域名不再经过本地明文 DNS", cleanDoTName)
-		})
+// attachRelayUpstream 按配置给中继接上本机代理，并注册运行期补接的回调。
+func (m *Manager) attachRelayUpstream(srv *relay.Server, cfg api.Config) {
+	if cfg.RouteMode == api.RouteDirect || os.Getenv("RVT_NO_UPSTREAM") != "" {
+		m.hub.Info("当前为纯直连模式，所有手机流量直接经电脑网卡出网")
+		return
 	}
+	customProxy := strings.TrimSpace(cfg.ProxyAddr)
+	if customProxy != "" {
+		srv.SetUpstream(customProxy)
+		srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
+		m.hub.Info("中继使用手动指定代理 %s（分流：%s），DNS 走 DoT (%s)",
+			customProxy, routeModeLabel(cfg.RouteMode), cleanDoTName)
+		srv.SetUpstreamChecker(verifyHTTPProxy)
+		return
+	}
+	if up := DetectUpstream(); up != "" {
+		srv.SetUpstream(up)
+		srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
+		m.hub.Info("中继将经本机代理 %s 访问外网（分流：%s），DNS 走 DoT (%s)",
+			up, routeModeLabel(cfg.RouteMode), cleanDoTName)
+	} else {
+		m.hub.Warn("暂时没检测到本机代理（Clash / V2Ray 等）：先按直连处理，境外站点可能超时；" +
+			"中继每 30 秒复查一次，代理起来后会自动接上，不用重启共享")
+	}
+	srv.SetUpstreamProbe(DetectUpstream)
+	srv.SetUpstreamAttached(func(string) {
+		srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
+		m.hub.Info("DNS 已切换到 DoT (%s)：境外域名不再经过本地明文 DNS", cleanDoTName)
+	})
 	srv.SetUpstreamChecker(verifyHTTPProxy)
+}
+
+func routeModeLabel(m api.RouteMode) string {
+	switch m {
+	case api.RouteProxy:
+		return "全局代理"
+	case api.RouteDirect:
+		return "纯直连"
+	default:
+		return "智能分流"
+	}
 }
 
 func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
@@ -92,9 +115,20 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	srv := relay.NewServer(dnsAddr, tunIPv4, true, m.hub)
+	srv := relay.NewServerWithOptions(relay.Options{
+		UpstreamDNS:   dnsAddr,
+		TunIP:         tunIPv4,
+		Verbose:       true,
+		Trace:         cfg.Trace || os.Getenv("RVT_TRACE") != "",
+		UDPDirect:     cfg.UDPDirect || os.Getenv("RVT_UDP_DIRECT") != "",
+		AllowQUIC:     cfg.AllowQUIC || os.Getenv("RVT_ALLOW_QUIC") != "",
+		RouteMode:     string(cfg.RouteMode),
+		DirectDomains: cfg.DirectDomains,
+		ProxyDomains:  cfg.ProxyDomains,
+		Hub:           m.hub,
+	})
 	srv.SetBlockedPort(m.getControlPort())
-	m.attachRelayUpstream(srv)
+	m.attachRelayUpstream(srv, cfg)
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ListenAndServe(ctx, fmt.Sprintf("127.0.0.1:%d", cfg.Port))
@@ -206,9 +240,13 @@ func (m *Manager) startAPKMode(cfg api.Config) (session, error) {
 	return m.startAPK(client, cfg)
 }
 
+// reverseWatchInterval 是端口反转与链路状态巡检间隔。
+// 过密会在满载传输时与 adb reverse 竞争 USB/adb 通道，10 秒兼顾自愈速度与吞吐稳定。
+const reverseWatchInterval = 10 * time.Second
+
 // watchReverse 持续监控端口反转，失效时自动重建。
 func (s *tunnelSession) watchReverse() {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(reverseWatchInterval)
 	defer ticker.Stop()
 
 	for {
@@ -216,15 +254,17 @@ func (s *tunnelSession) watchReverse() {
 		case <-s.stop:
 			return
 		case <-ticker.C:
-			if !s.client.HasReverse(s.port) {
+			reverseAlive := s.client.HasReverse(s.port)
+			if !reverseAlive {
 				s.hub.Warn("检测到 adb 端口反转失效，正在重建...")
 				if err := s.client.Reverse(s.port); err != nil {
-					s.refreshLinkStatus()
+					s.refreshLinkStatusWithReverse(false)
 					continue
 				}
+				reverseAlive = true
 				s.hub.Info("端口反转已重建")
 			}
-			s.refreshLinkStatus()
+			s.refreshLinkStatusWithReverse(reverseAlive)
 		}
 	}
 }
@@ -267,7 +307,33 @@ func (s *tunnelSession) LinkStatus() api.LinkStatus {
 	return s.linkStatus
 }
 
-func (s *tunnelSession) refreshLinkStatus() api.LinkStatus {
+func (s *tunnelSession) RelayStatus() *api.RelayStatus {
+	if s.relay == nil {
+		return nil
+	}
+	st := s.relay.SnapshotState()
+	rm := api.RouteMode(st.RouteMode)
+	if rm == "" {
+		rm = api.RouteSmart
+	}
+	return &api.RelayStatus{
+		RouteMode:  rm,
+		Upstream:   st.Upstream,
+		UDPMode:    st.UDPMode,
+		DoTEnabled: st.DoTAddr != "",
+		DoTAddr:    st.DoTAddr,
+		AllowQUIC:  st.AllowQUIC,
+		Trace:      st.Trace,
+	}
+}
+
+func (s *tunnelSession) SetTrace(on bool) {
+	if s.relay != nil {
+		s.relay.SetTrace(on)
+	}
+}
+
+func (s *tunnelSession) refreshLinkStatusWithReverse(reverseAlive bool) api.LinkStatus {
 	st := api.LinkStatus{CheckedAt: time.Now()}
 
 	online := false
@@ -279,7 +345,7 @@ func (s *tunnelSession) refreshLinkStatus() api.LinkStatus {
 		}
 	}
 	st.DeviceOnline = online
-	st.ReverseAlive = s.client.HasReverse(s.port)
+	st.ReverseAlive = reverseAlive
 
 	agentAlive := true
 	if online {

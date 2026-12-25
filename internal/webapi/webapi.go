@@ -104,6 +104,8 @@ func New(mgr *app.Manager, assets fs.FS) *Server {
 	mux.HandleFunc("/api/attachments/check", s.handleCheckAttachments)
 	mux.HandleFunc("/api/attachments/update", s.handleUpdateAttachments)
 	mux.HandleFunc("/api/logs", s.handleLogs)
+	mux.HandleFunc("/api/logs/clear", s.handleClearLogs)
+	mux.HandleFunc("/api/diagnose", s.handleDiagnose)
 	mux.HandleFunc("/api/autostart", s.handleAutoStart)
 	mux.HandleFunc("/api/hotspot", s.handleHotspot)
 	mux.HandleFunc("/api/hotspot/config", s.handleHotspotConfig)
@@ -303,6 +305,10 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if err := validateRoutingInput(req.RouteMode, req.ProxyAddr); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if err := s.mgr.Start(req); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -337,6 +343,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateConfigInput(req.Mode, req.Port, req.DNS, req.WaitSec, req.Serial); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := validateRoutingInput(req.RouteMode, req.ProxyAddr); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -405,6 +415,45 @@ func validateSerialInput(serial string) error {
 		return fmt.Errorf("设备序列号格式非法")
 	}
 	return nil
+}
+
+func validateRoutingInput(mode api.RouteMode, proxyAddr string) error {
+	switch mode {
+	case "", api.RouteSmart, api.RouteProxy, api.RouteDirect:
+	default:
+		return fmt.Errorf("不支持的分流模式 %q", mode)
+	}
+	p := strings.TrimSpace(proxyAddr)
+	if p != "" {
+		host, portStr, err := net.SplitHostPort(p)
+		if err != nil || strings.TrimSpace(host) == "" {
+			return fmt.Errorf("上游代理地址格式应为 host:port（如 127.0.0.1:7890）")
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("上游代理端口需在 1 至 65535 之间")
+		}
+	}
+	return nil
+}
+
+// handleClearLogs 清空历史日志缓冲。
+func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	s.hub.Clear()
+	writeOK(w)
+}
+
+// handleDiagnose 执行一键网络链路体检。
+func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.mgr.Diagnose())
 }
 
 // handleLogs 返回历史日志。since 为空时返回全部。

@@ -64,3 +64,50 @@ func TestSniffPrefixFastExitForBinaryProtocol(t *testing.T) {
 		t.Fatalf("非 TLS/HTTP 协议不应等待 sniffWait 超时，实际耗时 %v", elapsed)
 	}
 }
+
+func TestSniffPrefixFastExitForIPHostHTTPDNS(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	// 模拟国内 App 常用的腾讯/阿里 HTTPDNS（Host 为裸 IP）。
+	req := []byte("GET /d?dn=api.example.com HTTP/1.1\r\nHost: 119.29.29.98\r\n\r\n")
+	go func() {
+		_, _ = c1.Write(req)
+		time.Sleep(2 * time.Second)
+	}()
+
+	start := time.Now()
+	got := sniffPrefix(c2)
+	elapsed := time.Since(start)
+
+	if string(got) != string(req) {
+		t.Fatalf("sniffPrefix 返回 %q, 期望 %q", got, req)
+	}
+	if elapsed >= 300*time.Millisecond {
+		t.Fatalf("完整 IP-Host HTTP 请求不应等待 sniffWait 超时，实际耗时 %v", elapsed)
+	}
+}
+
+func TestSniffPrefixFastExitForNoSNITLS(t *testing.T) {
+	hello := clientHelloBytes(t, "")
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	go func() {
+		_, _ = c1.Write(hello)
+		time.Sleep(2 * time.Second)
+	}()
+
+	start := time.Now()
+	got := sniffPrefix(c2)
+	elapsed := time.Since(start)
+
+	if len(got) != len(hello) {
+		t.Fatalf("sniffPrefix 返回 %d 字节, 期望 %d", len(got), len(hello))
+	}
+	if elapsed >= 300*time.Millisecond {
+		t.Fatalf("无 SNI 的完整 TLS ClientHello 不应等待 sniffWait 超时，实际耗时 %v", elapsed)
+	}
+}

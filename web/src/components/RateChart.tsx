@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { RateSample } from '../hooks/useRateHistory';
 import { formatRate } from '../format';
 
@@ -8,64 +8,146 @@ interface Props {
   height?: number;
 }
 
-const PADDING = { top: 12, right: 14, bottom: 20, left: 78 };
+const PADDING = { top: 14, right: 16, bottom: 22, left: 78 };
 
-/** 手写 SVG 折线图（不依赖图表库）：上下行速率随时间变化。 */
-export function RateChart({ samples, width = 560, height = 190 }: Props) {
+interface Pt {
+  x: number;
+  y: number;
+}
+
+/** 生成平滑三次贝塞尔路径（Catmull-Rom 风格，限制控制点不越界底线）。 */
+function smoothCurve(pts: Pt[], baseY: number): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`;
+  let d = `M${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = Math.min(baseY, Math.max(PADDING.top, p1.y + (p2.y - p0.y) / 6));
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = Math.min(baseY, Math.max(PADDING.top, p2.y - (p3.y - p1.y) / 6));
+    d += ` C${cp1x.toFixed(2)},${cp1y.toFixed(2)} ${cp2x.toFixed(2)},${cp2y.toFixed(2)} ${p2.x.toFixed(2)},${p2.y.toFixed(2)}`;
+  }
+  return d;
+}
+
+/** 手写 SVG 平滑波形图（支持实线/虚线双编码与悬停十字准星读数）。 */
+export function RateChart({ samples, width = 560, height = 196 }: Props) {
   const gradUp = useId();
   const gradDown = useId();
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const innerW = width - PADDING.left - PADDING.right;
   const innerH = height - PADDING.top - PADDING.bottom;
+  const baseY = PADDING.top + innerH;
 
-  const max = samples.reduce((m, s) => Math.max(m, s.up, s.down), 0);
-  const ceiling = max > 0 ? max * 1.15 : 1024;
-  // 全是 0 的时候画 1.00 KiB/s 的刻度会让人以为刚有流量，
-  // 直接只留一句"暂无速率数据"，不画轴。
-  const hasTraffic = max > 0;
+  const geometry = useMemo(() => {
+    const max = samples.reduce((m, s) => Math.max(m, s.up, s.down), 0);
+    const ceiling = max > 0 ? max * 1.18 : 1024;
+    const hasTraffic = max > 0;
 
-  const xOf = (i: number) => {
-    if (samples.length <= 1) return PADDING.left + innerW / 2;
-    return PADDING.left + (i / (samples.length - 1)) * innerW;
-  };
-  const yOf = (v: number) => PADDING.top + innerH - (v / ceiling) * innerH;
+    const xOf = (i: number) => {
+      if (samples.length <= 1) return PADDING.left + innerW / 2;
+      return PADDING.left + (i / (samples.length - 1)) * innerW;
+    };
+    const yOf = (v: number) => PADDING.top + innerH - (v / ceiling) * innerH;
 
-  const linePath = (key: 'up' | 'down') => {
-    if (samples.length === 0) return '';
-    return samples
-      .map((s, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(2)},${yOf(s[key]).toFixed(2)}`)
-      .join(' ');
-  };
+    const upPts = samples.map((s, i) => ({ x: xOf(i), y: yOf(s.up) }));
+    const downPts = samples.map((s, i) => ({ x: xOf(i), y: yOf(s.down) }));
+    const upLine = smoothCurve(upPts, baseY);
+    const downLine = smoothCurve(downPts, baseY);
 
-  const areaPath = (key: 'up' | 'down') => {
-    if (samples.length === 0) return '';
-    const top = samples
-      .map((s, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(2)},${yOf(s[key]).toFixed(2)}`)
-      .join(' ');
-    const baseY = PADDING.top + innerH;
-    const firstX = xOf(0);
-    const lastX = xOf(samples.length - 1);
-    return `${top} L${lastX.toFixed(2)},${baseY} L${firstX.toFixed(2)},${baseY} Z`;
-  };
+    const areaFrom = (line: string, pts: Pt[]) => {
+      if (!line || pts.length === 0) return '';
+      return `${line} L${pts[pts.length - 1].x.toFixed(2)},${baseY} L${pts[0].x.toFixed(2)},${baseY} Z`;
+    };
 
+    return {
+      max,
+      ceiling,
+      hasTraffic,
+      upPts,
+      downPts,
+      upLine,
+      downLine,
+      upArea: areaFrom(upLine, upPts),
+      downArea: areaFrom(downLine, downPts),
+    };
+  }, [samples, innerW, innerH, baseY]);
+
+  const { max, ceiling, hasTraffic, upPts, downPts, upLine, downLine, upArea, downArea } =
+    geometry;
   const gridLines = [0, 0.25, 0.5, 0.75, 1];
+  const lastUp = upPts[upPts.length - 1];
+  const lastDown = downPts[downPts.length - 1];
+
+  const activeIdx =
+    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < samples.length ? hoverIdx : null;
+  const activeSample = activeIdx !== null ? samples[activeIdx] : null;
+  const activeUp = activeIdx !== null ? upPts[activeIdx] : null;
+  const activeDown = activeIdx !== null ? downPts[activeIdx] : null;
+
+  const handlePointerMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!hasTraffic || samples.length < 2) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const svgX = ((e.clientX - rect.left) / rect.width) * width;
+    const ratio = Math.min(1, Math.max(0, (svgX - PADDING.left) / innerW));
+    setHoverIdx(Math.round(ratio * (samples.length - 1)));
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (!hasTraffic || samples.length < 2) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setHoverIdx((prev) => Math.max(0, (prev ?? samples.length - 1) - 1));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setHoverIdx((prev) => Math.min(samples.length - 1, (prev ?? 0) + 1));
+    } else if (e.key === 'Escape') {
+      setHoverIdx(null);
+    }
+  };
+
+  // 计算悬停提示框位置，避免贴边裁切。
+  const tooltipW = 148;
+  const tooltipH = 48;
+  const tooltipX = activeUp
+    ? activeUp.x + 12 + tooltipW > width - PADDING.right
+      ? Math.max(PADDING.left + 4, activeUp.x - tooltipW - 12)
+      : activeUp.x + 12
+    : 0;
+  const tooltipY = PADDING.top + 4;
+  const secAgo = activeIdx !== null ? samples.length - 1 - activeIdx : 0;
 
   return (
     <svg
       className="rate-chart"
       viewBox={`0 0 ${width} ${height}`}
       role="img"
-      aria-label="上下行速率随时间变化"
+      tabIndex={hasTraffic && samples.length > 1 ? 0 : undefined}
+      aria-label={
+        activeSample
+          ? `${secAgo === 0 ? '当前' : `${secAgo}秒前`} 下行 ${formatRate(activeSample.down)}，上行 ${formatRate(activeSample.up)}`
+          : `上下行速率随时间变化，峰值 ${formatRate(max)}`
+      }
       preserveAspectRatio="xMidYMid meet"
+      onMouseMove={handlePointerMove}
+      onMouseLeave={() => setHoverIdx(null)}
+      onBlur={() => setHoverIdx(null)}
+      onKeyDown={handleKeyDown}
     >
       <defs>
         <linearGradient id={gradUp} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(2,132,199,0.28)" />
-          <stop offset="100%" stopColor="rgba(2,132,199,0.01)" />
+          <stop offset="0%" style={{ stopColor: 'var(--chart-up-start)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--chart-up-end)' }} />
         </linearGradient>
         <linearGradient id={gradDown} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(5,150,105,0.28)" />
-          <stop offset="100%" stopColor="rgba(5,150,105,0.01)" />
+          <stop offset="0%" style={{ stopColor: 'var(--chart-down-start)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--chart-down-end)' }} />
         </linearGradient>
       </defs>
 
@@ -81,32 +163,66 @@ export function RateChart({ samples, width = 560, height = 190 }: Props) {
                 y2={y}
                 className={f === 0 ? 'chart-axis' : 'chart-grid'}
               />
-              <text x={PADDING.left - 6} y={y + 3} className="chart-label" textAnchor="end">
+              <text x={PADDING.left - 8} y={y + 3.5} className="chart-label" textAnchor="end">
                 {formatRate(ceiling * f)}
               </text>
             </g>
           );
         })}
 
-      {hasTraffic && samples.length > 1 && (
+      {hasTraffic && samples.length > 1 && lastUp && lastDown && (
         <>
-          <path d={areaPath('up')} fill={`url(#${gradUp})`} />
-          <path d={areaPath('down')} fill={`url(#${gradDown})`} />
-          <path d={linePath('up')} className="chart-line chart-line-up" fill="none" vectorEffect="non-scaling-stroke" />
-          <path d={linePath('down')} className="chart-line chart-line-down" fill="none" vectorEffect="non-scaling-stroke" />
-          <circle
-            cx={xOf(samples.length - 1)}
-            cy={yOf(samples[samples.length - 1].up)}
-            r={3.2}
-            className="chart-dot chart-dot-up"
+          <path d={upArea} fill={`url(#${gradUp})`} />
+          <path d={downArea} fill={`url(#${gradDown})`} />
+          <path
+            d={upLine}
+            className="chart-line chart-line-up"
+            fill="none"
+            strokeDasharray="5 3"
+            vectorEffect="non-scaling-stroke"
           />
-          <circle
-            cx={xOf(samples.length - 1)}
-            cy={yOf(samples[samples.length - 1].down)}
-            r={3.2}
-            className="chart-dot chart-dot-down"
+          <path
+            d={downLine}
+            className="chart-line chart-line-down"
+            fill="none"
+            vectorEffect="non-scaling-stroke"
           />
+          <circle cx={lastUp.x} cy={lastUp.y} r={6.5} className="chart-dot-halo-up" />
+          <circle cx={lastUp.x} cy={lastUp.y} r={3.2} className="chart-dot chart-dot-up" />
+          <circle cx={lastDown.x} cy={lastDown.y} r={6.5} className="chart-dot-halo-down" />
+          <circle cx={lastDown.x} cy={lastDown.y} r={3.2} className="chart-dot chart-dot-down" />
         </>
+      )}
+
+      {activeSample && activeUp && activeDown && (
+        <g className="chart-crosshair" pointerEvents="none">
+          <line
+            x1={activeUp.x}
+            y1={PADDING.top}
+            x2={activeUp.x}
+            y2={baseY}
+            className="chart-crosshair-line"
+          />
+          <circle cx={activeUp.x} cy={activeUp.y} r={4.2} className="chart-dot chart-dot-up" />
+          <circle cx={activeDown.x} cy={activeDown.y} r={4.2} className="chart-dot chart-dot-down" />
+          <rect
+            x={tooltipX}
+            y={tooltipY}
+            width={tooltipW}
+            height={tooltipH}
+            rx={10}
+            className="chart-tooltip-bg"
+          />
+          <text x={tooltipX + 10} y={tooltipY + 16} className="chart-tooltip-head">
+            {secAgo === 0 ? '当前' : `${secAgo} 秒前`}
+          </text>
+          <text x={tooltipX + 10} y={tooltipY + 30} className="chart-tooltip-down">
+            ↓ {formatRate(activeSample.down)}
+          </text>
+          <text x={tooltipX + 10} y={tooltipY + 42} className="chart-tooltip-up">
+            ↑ {formatRate(activeSample.up)}
+          </text>
+        </g>
       )}
 
       {(!hasTraffic || samples.length < 2) && (

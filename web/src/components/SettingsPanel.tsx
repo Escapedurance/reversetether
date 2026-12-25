@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import type { Config, DeviceInfo } from '../types';
+import type { Config, DeviceInfo, RouteMode } from '../types';
 
 interface Props {
   config: Config;
@@ -11,16 +11,30 @@ interface Props {
   onToggleAutoStart: (enabled: boolean) => void;
 }
 
-type Draft = Omit<Config, 'mode'>;
+type Draft = Required<Omit<Config, 'mode'>>;
 
 function toDraft(config: Config): Draft {
   return {
     port: config.port,
-    dns: config.dns,
+    dns: config.dns ?? '',
     waitSec: config.waitSec,
-    serial: config.serial,
+    serial: config.serial ?? '',
+    routeMode: config.routeMode ?? 'smart',
+    proxyAddr: config.proxyAddr ?? '',
+    udpDirect: Boolean(config.udpDirect),
+    allowQUIC: Boolean(config.allowQUIC),
+    directDomains: config.directDomains ?? '',
+    proxyDomains: config.proxyDomains ?? '',
+    autoConnect: Boolean(config.autoConnect),
+    trace: Boolean(config.trace),
   };
 }
+
+const ROUTE_MODES: { id: RouteMode; label: string; hint: string }[] = [
+  { id: 'smart', label: '智能分流', hint: '国内软件/游戏/银行直连，境外走代理（推荐）' },
+  { id: 'proxy', label: '全局代理', hint: '全部流量统一走上游代理（绕过公司/校园网封锁）' },
+  { id: 'direct', label: '纯直连', hint: '不接入本机代理，全部流量经电脑网卡直连' },
+];
 
 export const SettingsPanel = memo(function SettingsPanel({
   config,
@@ -45,6 +59,21 @@ export const SettingsPanel = memo(function SettingsPanel({
 
   const dirty = JSON.stringify(draft) !== syncedKey.current;
 
+  const portErr =
+    !Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535
+      ? '端口需为 1 至 65535 之间的整数'
+      : '';
+  const waitErr =
+    !Number.isInteger(draft.waitSec) || draft.waitSec < 0 || draft.waitSec > 300
+      ? '超时时间需在 0 至 300 秒之间'
+      : '';
+  const proxyTrim = draft.proxyAddr.trim();
+  const proxyErr =
+    proxyTrim && !/^[^:\s]+:\d{1,5}$/.test(proxyTrim)
+      ? '代理地址格式应为 host:port，如 127.0.0.1:7890'
+      : '';
+  const hasErrors = Boolean(portErr || waitErr || proxyErr);
+
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     setSavedNotice(false);
     setDraft((d) => ({ ...d, [key]: value }));
@@ -57,6 +86,7 @@ export const SettingsPanel = memo(function SettingsPanel({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (hasErrors) return;
     const payload: Config = {
       ...config,
       mode: config.mode,
@@ -64,6 +94,14 @@ export const SettingsPanel = memo(function SettingsPanel({
       waitSec: Number(draft.waitSec) || 0,
       dns: draft.dns.trim(),
       serial: draft.serial.trim(),
+      routeMode: draft.routeMode,
+      proxyAddr: draft.proxyAddr.trim(),
+      udpDirect: draft.udpDirect,
+      allowQUIC: draft.allowQUIC,
+      directDomains: draft.directDomains.trim(),
+      proxyDomains: draft.proxyDomains.trim(),
+      autoConnect: draft.autoConnect,
+      trace: draft.trace,
     };
     syncedKey.current = JSON.stringify(toDraft(payload));
     onSave(payload);
@@ -104,17 +142,129 @@ export const SettingsPanel = memo(function SettingsPanel({
             </button>
           </div>
 
+          <div className="settings-switch-row">
+            <div className="field">
+              <span className="field-label">插线自动连接</span>
+              <span className="field-hint">检测到手机就绪时自动开启网络共享（手动断开后需重新插拔触发）</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={draft.autoConnect}
+              aria-label="插线自动连接"
+              className={`switch${draft.autoConnect ? ' on' : ''}`}
+              disabled={busy}
+              onClick={() => set('autoConnect', !draft.autoConnect)}
+            >
+              <span className="switch-knob" />
+            </button>
+          </div>
+
+          <div className="settings-full-row">
+            <div className="field">
+              <span className="field-label">分流策略（重新连接后生效）</span>
+              <div className="segmented" role="radiogroup" aria-label="分流策略">
+                {ROUTE_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={draft.routeMode === m.id}
+                    className={draft.routeMode === m.id ? 'seg-btn seg-btn-active' : 'seg-btn'}
+                    onClick={() => set('routeMode', m.id)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <span className="field-hint">
+                {ROUTE_MODES.find((m) => m.id === draft.routeMode)?.hint}
+              </span>
+            </div>
+          </div>
+
+          <label className="field">
+            <span className="field-label">自定义上游代理</span>
+            <input
+              type="text"
+              className={`input${proxyErr ? ' input-invalid' : ''}`}
+              placeholder="留空自动探测（7890 / 7897 / 10809…）"
+              value={draft.proxyAddr}
+              disabled={draft.routeMode === 'direct'}
+              onChange={(e) => set('proxyAddr', e.target.value)}
+            />
+            {proxyErr ? (
+              <span className="field-error" role="alert">
+                {proxyErr}
+              </span>
+            ) : (
+              <span className="field-hint">手动指定本机 HTTP/SOCKS 混合代理地址</span>
+            )}
+          </label>
+
+          <div className="field settings-toggle-group">
+            <label className="inline-check">
+              <input
+                type="checkbox"
+                checked={draft.udpDirect}
+                onChange={(e) => set('udpDirect', e.target.checked)}
+              />
+              <span>UDP 强制直连（游戏 KCP / 语音低延迟）</span>
+            </label>
+            <label className="inline-check">
+              <input
+                type="checkbox"
+                checked={draft.allowQUIC}
+                onChange={(e) => set('allowQUIC', e.target.checked)}
+              />
+              <span>允许 QUIC（UDP 443，默认关闭以稳定分流）</span>
+            </label>
+          </div>
+
+          <label className="field">
+            <span className="field-label">自定义直连域名</span>
+            <textarea
+              className="input input-textarea mono"
+              rows={2}
+              placeholder="逗号或换行分隔，如 company.local, mygame.com"
+              value={draft.directDomains}
+              onChange={(e) => set('directDomains', e.target.value)}
+            />
+            <span className="field-hint">命中的域名后缀始终经电脑直连</span>
+          </label>
+
+          <label className="field">
+            <span className="field-label">自定义代理域名</span>
+            <textarea
+              className="input input-textarea mono"
+              rows={2}
+              placeholder="逗号或换行分隔，如 bh3.com, mihoyo.com"
+              value={draft.proxyDomains}
+              disabled={draft.routeMode === 'direct'}
+              onChange={(e) => set('proxyDomains', e.target.value)}
+            />
+            <span className="field-hint">优先级高于国内白名单，可绕过局域网封锁</span>
+          </label>
+
           <label className="field">
             <span className="field-label">隧道监听端口</span>
             <input
               type="number"
-              className="input"
+              className={`input${portErr ? ' input-invalid' : ''}`}
               min={1}
               max={65535}
               value={draft.port}
+              aria-invalid={Boolean(portErr)}
+              aria-describedby={portErr ? 'err-port' : undefined}
               onChange={(e) => set('port', Number(e.target.value))}
             />
-            <span className="field-hint">电脑中继与 adb reverse 转发端口（默认 31416）</span>
+            {portErr ? (
+              <span id="err-port" className="field-error" role="alert">
+                {portErr}
+              </span>
+            ) : (
+              <span className="field-hint">电脑中继与 adb reverse 转发端口（默认 31416）</span>
+            )}
           </label>
 
           <label className="field">
@@ -133,13 +283,21 @@ export const SettingsPanel = memo(function SettingsPanel({
             <span className="field-label">等待设备超时（秒）</span>
             <input
               type="number"
-              className="input"
+              className={`input${waitErr ? ' input-invalid' : ''}`}
               min={0}
               max={300}
               value={draft.waitSec}
+              aria-invalid={Boolean(waitErr)}
+              aria-describedby={waitErr ? 'err-wait' : undefined}
               onChange={(e) => set('waitSec', Number(e.target.value))}
             />
-            <span className="field-hint">启动连接时等待手机就绪的最长时间</span>
+            {waitErr ? (
+              <span id="err-wait" className="field-error" role="alert">
+                {waitErr}
+              </span>
+            ) : (
+              <span className="field-hint">启动连接时等待手机就绪的最长时间</span>
+            )}
           </label>
 
           <label className="field">
@@ -170,13 +328,17 @@ export const SettingsPanel = memo(function SettingsPanel({
           </label>
 
           <div className="settings-actions">
-            {savedNotice && !dirty && <span className="saved-pill">✓ 设置已保存</span>}
+            {savedNotice && !dirty && (
+              <span className="saved-pill" role="status" aria-live="polite">
+                ✓ 设置已保存
+              </span>
+            )}
             {dirty && (
               <button type="button" className="btn btn-ghost" onClick={reset} disabled={busy}>
                 还原更改
               </button>
             )}
-            <button type="submit" className="btn btn-primary" disabled={busy || !dirty}>
+            <button type="submit" className="btn btn-primary" disabled={busy || !dirty || hasErrors}>
               {dirty ? '保存设置' : '已保存'}
             </button>
           </div>

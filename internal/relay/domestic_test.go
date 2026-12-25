@@ -16,6 +16,12 @@ func TestIsDomesticHost(t *testing.T) {
 		{"xiaohongshu.com.evil.cn", false},
 		{"www.baidu.com", false}, // 不在列表里，走代理
 		{"www.qq.com", true},
+		{"www.gov.cn", true},
+		{"app.12123.gov.cn", true},
+		{"api.cmbchina.com", true},
+		{"push.heytapmobi.com", true},
+		{"api.kurogames.com", true},
+		{"api.hypergryph.com", true},
 		{"8.8.8.8", false},
 		{"2402:4e00::1", false},
 		{"", false},

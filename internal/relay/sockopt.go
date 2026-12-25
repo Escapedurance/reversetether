@@ -22,6 +22,7 @@ func tuneConn(c net.Conn) {
 	for {
 		switch t := c.(type) {
 		case *net.TCPConn:
+			_ = t.SetNoDelay(true)
 			_ = t.SetReadBuffer(tcpReadBuffer)
 			_ = t.SetWriteBuffer(tcpWriteBuffer)
 			return

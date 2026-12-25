@@ -1,4 +1,5 @@
-import type { Stats } from '../types';
+import { useState } from 'react';
+import type { DiagnoseReport, RelayStatus, Stats } from '../types';
 import { formatBytes, formatDuration, formatRate } from '../format';
 import { RateChart } from './RateChart';
 import type { RateSample } from '../hooks/useRateHistory';
@@ -8,19 +9,126 @@ interface Props {
   samples: RateSample[];
   uptimeSecs: number;
   running: boolean;
+  relayStatus?: RelayStatus;
+  onDiagnose?: () => Promise<DiagnoseReport>;
 }
 
-export function StatsPanel({ stats, samples, uptimeSecs, running }: Props) {
+function routeModeText(mode: RelayStatus['routeMode']): string {
+  if (mode === 'proxy') return '全局代理';
+  if (mode === 'direct') return '纯直连';
+  return '智能分流';
+}
+
+function udpModeText(mode: string): string {
+  if (mode === 'blackhole-direct') return 'UDP 直连(避黑洞)';
+  if (mode === 'direct') return 'UDP 直连';
+  return 'UDP 代理';
+}
+
+export function StatsPanel({ stats, samples, uptimeSecs, running, relayStatus, onDiagnose }: Props) {
   const s = stats;
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagReport, setDiagReport] = useState<DiagnoseReport | null>(null);
+  const [diagErr, setDiagErr] = useState('');
+
+  const handleDiagnose = async () => {
+    if (!onDiagnose || diagBusy) return;
+    setDiagBusy(true);
+    setDiagErr('');
+    try {
+      const rep = await onDiagnose();
+      setDiagReport(rep);
+    } catch (err) {
+      setDiagErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiagBusy(false);
+    }
+  };
 
   return (
     <section className="card stats-card">
       <div className="card-head">
         <h2 className="card-title">实时流量监控</h2>
-        <span className="card-note">
-          {running ? `已运行 ${formatDuration(uptimeSecs)}` : '待机中'}
-        </span>
+        <div className="card-actions">
+          <span className="card-note">
+            {running ? `已运行 ${formatDuration(uptimeSecs)}` : '待机中'}
+          </span>
+          {onDiagnose && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              disabled={diagBusy}
+              onClick={() => void handleDiagnose()}
+              title="检测电脑直连、代理节点、UDP 黑洞、DoT 与手机网络配置"
+            >
+              {diagBusy ? '诊断中…' : '网络诊断'}
+            </button>
+          )}
+        </div>
       </div>
+
+      {running && relayStatus && (
+        <div className="relay-pill-row" aria-label="当前出口状态">
+          <span className="tag tag-lake">{routeModeText(relayStatus.routeMode)}</span>
+          <span className={`tag ${relayStatus.upstream ? 'tag-ok' : 'tag-muted'} mono`}>
+            {relayStatus.upstream ? `代理 ${relayStatus.upstream}` : '本机直连'}
+          </span>
+          <span className={`tag ${relayStatus.udpMode === 'blackhole-direct' ? 'tag-warn' : 'tag-muted'}`}>
+            {udpModeText(relayStatus.udpMode)}
+          </span>
+          <span className={`tag ${relayStatus.dotEnabled ? 'tag-ok' : 'tag-muted'}`}>
+            {relayStatus.dotEnabled ? 'DoT 已启' : '明文 DNS'}
+          </span>
+        </div>
+      )}
+
+      {(diagReport || diagErr) && (
+        <div className="diag-panel" role="region" aria-label="网络链路诊断结果">
+          <div className="diag-head">
+            <span className="diag-title">链路体检结果</span>
+            <button
+              type="button"
+              className="btn-inline"
+              onClick={() => {
+                setDiagReport(null);
+                setDiagErr('');
+              }}
+            >
+              收起
+            </button>
+          </div>
+          {diagErr && <div className="diag-err">{diagErr}</div>}
+          {diagReport && (
+            <div className="diag-list">
+              {diagReport.items.map((item) => (
+                <div key={item.id} className="diag-row">
+                  <div className="diag-row-top">
+                    <span className="diag-name">{item.name}</span>
+                    <span
+                      className={`tag ${
+                        item.status === 'ok'
+                          ? 'tag-ok'
+                          : item.status === 'warn'
+                            ? 'tag-warn'
+                            : 'tag-bad'
+                      }`}
+                    >
+                      {item.status === 'ok'
+                        ? item.latencyMs
+                          ? `正常 ${item.latencyMs}ms`
+                          : '正常'
+                        : item.status === 'warn'
+                          ? '注意'
+                          : '异常'}
+                    </span>
+                  </div>
+                  <div className="diag-detail">{item.detail}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {!running ? (
         <div className="idle-banner">

@@ -3,6 +3,7 @@ import type {
   AttachmentsState,
   ConfigRequest,
   DeviceInfo,
+  DiagnoseReport,
   HotspotDNSOptions,
   HotspotProxyOptions,
   HotspotStartOptions,
@@ -110,6 +111,17 @@ export function fetchDevices(): Promise<DeviceInfo[]> {
 export function fetchLogs(since?: string): Promise<LogEntry[]> {
   const q = since ? `?since=${encodeURIComponent(since)}` : '';
   return jsonFetch<LogEntry[]>(`/logs${q}`);
+}
+
+export function clearLogs(): Promise<ApiResponse> {
+  return callWithOk('/logs/clear', {});
+}
+
+export function runDiagnose(): Promise<DiagnoseReport> {
+  return jsonFetch<DiagnoseReport>('/diagnose', {
+    method: 'POST',
+    body: '{}',
+  });
 }
 
 export function start(req: StartRequest): Promise<ApiResponse> {

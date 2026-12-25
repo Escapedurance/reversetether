@@ -44,6 +44,10 @@ func (c *dnsCache) get(query []byte) []byte {
 	if !ok {
 		return nil
 	}
+	return c.getByKeyBytes(query, keyBytes)
+}
+
+func (c *dnsCache) getByKeyBytes(query, keyBytes []byte) []byte {
 	c.mu.RLock()
 	e, hit := c.m[string(keyBytes)]
 	c.mu.RUnlock()
@@ -293,9 +297,16 @@ var udpDNSPool = sync.Pool{
 const tcpFallbackDelay = 150 * time.Millisecond
 
 func (s *Server) plainQuery(query []byte) ([]byte, error) {
-	servers := s.dnsServers()
-	if len(servers) == 0 {
-		return nil, fmt.Errorf("未配置上游 DNS")
+	targets := s.plainDNSTargets
+	if len(targets) == 0 {
+		servers := s.dnsServers()
+		if len(servers) == 0 {
+			return nil, fmt.Errorf("未配置上游 DNS")
+		}
+		targets = make([]string, len(servers))
+		for i, srv := range servers {
+			targets[i] = net.JoinHostPort(srv, "53")
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -305,12 +316,12 @@ func (s *Server) plainQuery(query []byte) ([]byte, error) {
 		resp []byte
 		err  error
 	}
-	ch := make(chan result, len(servers)*2)
-	for _, srv := range servers {
-		go func(server string) {
-			resp, err := queryUDP(ctx, server, query, 2*time.Second)
+	ch := make(chan result, len(targets)*2)
+	for _, target := range targets {
+		go func(addr string) {
+			resp, err := queryUDPTarget(ctx, addr, query, 2*time.Second)
 			ch <- result{resp, err}
-		}(srv)
+		}(target)
 	}
 
 	tcpStarted := false
@@ -319,11 +330,11 @@ func (s *Server) plainQuery(query []byte) ([]byte, error) {
 			return
 		}
 		tcpStarted = true
-		for _, srv := range servers {
-			go func(server string) {
-				resp, err := queryTCP(ctx, server, query, 2500*time.Millisecond)
+		for _, target := range targets {
+			go func(addr string) {
+				resp, err := queryTCPTarget(ctx, addr, query, 2500*time.Millisecond)
 				ch <- result{resp, err}
-			}(srv)
+			}(target)
 		}
 	}
 
@@ -331,7 +342,7 @@ func (s *Server) plainQuery(query []byte) ([]byte, error) {
 	defer timer.Stop()
 
 	udpDone := 0
-	total := len(servers) * 2
+	total := len(targets) * 2
 	var lastErr error
 	for received := 0; received < total; {
 		if !tcpStarted {
@@ -346,7 +357,7 @@ func (s *Server) plainQuery(query []byte) ([]byte, error) {
 					lastErr = r.err
 				}
 				// 全部 UDP 都已失败，不必再等 150ms，立刻拉起 TCP。
-				if udpDone == len(servers) {
+				if udpDone == len(targets) {
 					startTCP()
 				}
 			case <-timer.C:
@@ -370,28 +381,42 @@ func (s *Server) plainQuery(query []byte) ([]byte, error) {
 	return nil, lastErr
 }
 
-// dnsServers 返回要并发查询的上游列表：配置的 DNS 排第一，
-// 再补两个公共 DNS 兜底。排除掉配置里重复的地址。
-func (s *Server) dnsServers() []string {
-	var out []string
-	seen := map[string]bool{}
+// buildDNSServers 构造并发查询的上游列表：配置的 DNS 排第一，再补两个公共 DNS 兜底并去重。
+func buildDNSServers(upstreamDNS string) []string {
+	out := make([]string, 0, 3)
 	add := func(addr string) {
 		addr = strings.TrimSpace(addr)
-		if addr == "" || seen[addr] {
+		if addr == "" {
 			return
 		}
-		seen[addr] = true
+		for _, existing := range out {
+			if existing == addr {
+				return
+			}
+		}
 		out = append(out, addr)
 	}
-	add(s.upstreamDNS)
+	add(upstreamDNS)
 	add("223.5.5.5")
 	add("119.29.29.29")
 	return out
 }
 
+// dnsServers 返回要并发查询的上游列表：配置的 DNS 排第一，
+// 再补两个公共 DNS 兜底。排除掉配置里重复的地址。
+func (s *Server) dnsServers() []string {
+	if len(s.plainDNSServers) > 0 {
+		return s.plainDNSServers
+	}
+	return buildDNSServers(s.upstreamDNS)
+}
+
 // queryTCP 通过 TCP 53 查询：报文前加 2 字节长度前缀。
 func queryTCP(ctx context.Context, server string, query []byte, timeout time.Duration) ([]byte, error) {
-	target := net.JoinHostPort(server, "53")
+	return queryTCPTarget(ctx, net.JoinHostPort(server, "53"), query, timeout)
+}
+
+func queryTCPTarget(ctx context.Context, target string, query []byte, timeout time.Duration) ([]byte, error) {
 	d := net.Dialer{Timeout: timeout}
 	conn, err := d.DialContext(ctx, "tcp", target)
 	if err != nil {
@@ -430,7 +455,10 @@ func queryTCP(ctx context.Context, server string, query []byte, timeout time.Dur
 
 // queryUDP 向单个 DNS 服务器发一次查询并等待应答。
 func queryUDP(ctx context.Context, server string, query []byte, timeout time.Duration) ([]byte, error) {
-	target := net.JoinHostPort(server, "53")
+	return queryUDPTarget(ctx, net.JoinHostPort(server, "53"), query, timeout)
+}
+
+func queryUDPTarget(ctx context.Context, target string, query []byte, timeout time.Duration) ([]byte, error) {
 	d := net.Dialer{Timeout: timeout}
 	conn, err := d.DialContext(ctx, "udp", target)
 	if err != nil {

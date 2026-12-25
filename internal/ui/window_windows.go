@@ -17,6 +17,8 @@ import (
 var (
 	modDwmapi            = syscall.NewLazyDLL("dwmapi.dll")
 	procDwmSetWindowAttr = modDwmapi.NewProc("DwmSetWindowAttribute")
+	procSendMessageW     = user32.NewProc("SendMessageW")
+	procDestroyIcon      = user32.NewProc("DestroyIcon")
 )
 
 const (
@@ -25,11 +27,15 @@ const (
 	dwmwaBorderColor          = 34
 	dwmwaCaptionColor         = 35
 	dwmwaTextColor            = 36
+
+	wmSetIcon = 0x0080
+	iconSmall = 0
+	iconBig   = 1
 )
 
-// applyWarmTitleBar 将 Windows 11 原生标题栏与边框着色为柔和浅暖米白 (#F6F3EC)，
-// 与 WebView2 内的浅暖磨砂界面融为一体；旧版 Windows 不支持的属性会静默忽略。
-func applyWarmTitleBar(hwnd uintptr) {
+// applyTitleBarTheme 将 Windows 11 原生标题栏与边框着色为与前端一致的夜色/浅色主题；
+// 旧版 Windows 不支持的属性会静默忽略。
+func applyTitleBarTheme(hwnd uintptr, dark bool) {
 	if hwnd == 0 || procDwmSetWindowAttr.Find() != nil {
 		return
 	}
@@ -42,11 +48,50 @@ func applyWarmTitleBar(hwnd uintptr) {
 		)
 	}
 	// COLORREF 格式为 0x00BBGGRR
-	setAttr(dwmwaUseImmersiveDarkMode, 0)  // 浅色按钮/图标
-	setAttr(dwmwaWindowCornerPref, 2)      // DWMWCP_ROUND
-	setAttr(dwmwaCaptionColor, 0x00ECF3F6) // #F6F3EC 浅暖米白
-	setAttr(dwmwaTextColor, 0x0017191C)    // #1C1917 深暖炭
-	setAttr(dwmwaBorderColor, 0x00D3DFE5)  // #E5DFD3 柔和暖灰边框
+	setAttr(dwmwaWindowCornerPref, 2) // DWMWCP_ROUND
+	if dark {
+		setAttr(dwmwaUseImmersiveDarkMode, 1)  // 深色系统按钮
+		setAttr(dwmwaCaptionColor, 0x0022130B) // #0B1322 Night
+		setAttr(dwmwaTextColor, 0x00FFFFFF)    // #FFFFFF
+		setAttr(dwmwaBorderColor, 0x003A2316)  // #16233A Night Steel
+	} else {
+		setAttr(dwmwaUseImmersiveDarkMode, 0)  // 浅色系统按钮
+		setAttr(dwmwaCaptionColor, 0x00F8F2EE) // #EEF2F8 Frosted Daylight
+		setAttr(dwmwaTextColor, 0x0022130B)    // #0B1322
+		setAttr(dwmwaBorderColor, 0x00E6DCD5)  // #D5DCE6
+	}
+}
+
+// applyWindowIcon 将 exe 内嵌图标设置到原生窗口标题栏（小图标）与任务栏/Alt+Tab（大图标）。
+// go-webview2 默认不给主窗口发 WM_SETICON，导致标题栏左上角显示系统默认白框图标。
+func applyWindowIcon(hwnd uintptr) (small, large uintptr) {
+	if hwnd == 0 {
+		return 0, 0
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, 0
+	}
+	p, err := syscall.UTF16PtrFromString(exe)
+	if err != nil {
+		return 0, 0
+	}
+	r, _, _ := procExtractIconEx.Call(
+		uintptr(unsafe.Pointer(p)), 0,
+		uintptr(unsafe.Pointer(&large)),
+		uintptr(unsafe.Pointer(&small)),
+		1,
+	)
+	if r == 0 {
+		return 0, 0
+	}
+	if small != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, small)
+	}
+	if large != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, large)
+	}
+	return small, large
 }
 
 // dataPath 返回 WebView2 的用户数据目录。
@@ -99,9 +144,26 @@ func openWebView2(opt Options) error {
 	}
 	defer w.Destroy()
 
+	hwnd := uintptr(w.Window())
 	w.SetSize(960, 640, webview2.HintMin)
 	w.SetSize(opt.Width, opt.Height, webview2.HintNone)
-	applyWarmTitleBar(uintptr(w.Window()))
+	applyTitleBarTheme(hwnd, true)
+	smallIcon, largeIcon := applyWindowIcon(hwnd)
+	defer func() {
+		if smallIcon != 0 {
+			_, _, _ = procDestroyIcon.Call(smallIcon)
+		}
+		if largeIcon != 0 {
+			_, _, _ = procDestroyIcon.Call(largeIcon)
+		}
+	}()
+
+	// 允许前端在切换深浅主题时实时同步 Windows 11 原生标题栏配色。
+	_ = w.Bind("rvtSetTitleBarTheme", func(mode string) {
+		w.Dispatch(func() {
+			applyTitleBarTheme(hwnd, mode != "light")
+		})
+	})
 
 	// 托盘图标：有了它，关闭按钮才敢改成「隐藏到托盘」。
 	// 挂不上就什么都不改，关门即退出，不会出现「程序还在跑却找不到入口」。

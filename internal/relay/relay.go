@@ -45,13 +45,16 @@ type Server struct {
 	// 不需要打开。
 	rewriteDNS atomic.Bool
 	verbose    bool
-	// trace 打开逐流路由日志（环境变量 RVT_TRACE=1）。排查「某个 App 走隧道
+	// trace 打开逐流路由日志（环境变量 RVT_TRACE=1 或界面开关）。排查「某个 App 走隧道
 	// 后不正常」时用：能看到每条 TCP 流嗅到的域名、走代理还是直连、每个 DNS 查询。
 	// 默认关闭，否则日志会被正常流量淹没。
-	trace     bool
-	udpDirect bool
-	allowQUIC bool
-	hub       *logs.Hub
+	trace         atomic.Bool
+	udpDirect     bool
+	allowQUIC     bool
+	routeMode     string // "smart" | "proxy" | "direct"
+	directDomains map[string]struct{}
+	proxyDomains  map[string]struct{}
+	hub           *logs.Hub
 
 	// upstream 是上游 HTTP 代理（如 127.0.0.1:7890），空表示直连。
 	//
@@ -103,11 +106,12 @@ type Server struct {
 	dotAddr string
 	dotName string
 
-	// dotPool 是 DoT 长连接的复用池。
-	//
-	// 每次查询都新建 TLS 连接的话，经代理握手要 1 秒以上；游戏登录阶段
-	// 会并发解析十几个域名，串行 + 反复握手会把页面卡成"一直转圈"。
-	dotPool chan net.Conn
+	// dotPool 是 DoT 长连接的复用池（带空闲时间淘汰，避免复用已断连的死 socket）。
+	dotPool chan pooledDoTConn
+
+	// plainDNSServers / plainDNSTargets 在启动时预计算，避免每次明文 DNS 查询分配 map/slice。
+	plainDNSServers []string
+	plainDNSTargets []string
 
 	// dnsCache 缓存应答，避免同一域名被反复解析。
 	dnsCache *dnsCache
@@ -116,6 +120,18 @@ type Server struct {
 	// 避免 App 同时发起多条连接时重复触发慢速 DoT 查询。
 	dnsFlightMu sync.Mutex
 	dnsInFlight map[string]*dnsFlight
+
+	// domesticIPMu/domesticIPs 记录国内白名单域名解析出的 IPv4 地址（10 分钟 TTL），
+	// 让后续按裸 IP 发起的 UDP 流（如国内游戏 KCP、语音）直接走本机直连。
+	domesticIPMu sync.RWMutex
+	domesticIPs  map[[4]byte]time.Time
+
+	// udpProbeMu 缓存上游 SOCKS5 代理是否真正可转发 UDP（避免代理接受 UDP ASSOCIATE
+	// 后静默丢包形成黑洞，导致游戏 KCP/UDP 全挂）。
+	udpProbeMu       sync.Mutex
+	udpProbeUpstream string
+	udpProbeOK       bool
+	udpProbeAt       time.Time
 
 	// halfClose 是半关闭的宽限时间，零值用 defaultHalfCloseGrace。
 	// 只有测试会改它，避免为验证回收逻辑真等 30 秒。
@@ -143,46 +159,88 @@ type dnsFlight struct {
 }
 
 type Options struct {
-	UpstreamDNS string
-	TunIP       string
-	Verbose     bool
-	Trace       bool
-	UDPDirect   bool
-	AllowQUIC   bool
-	Hub         *logs.Hub
+	UpstreamDNS   string
+	TunIP         string
+	Verbose       bool
+	Trace         bool
+	UDPDirect     bool
+	AllowQUIC     bool
+	RouteMode     string
+	DirectDomains string
+	ProxyDomains  string
+	Hub           *logs.Hub
 }
 
 type InternalState struct {
 	Upstream        string
+	RouteMode       string
+	UDPMode         string
 	ProxyFailStreak int64
 	DoTAddr         string
 	DoTPoolIdle     int
 	DNSCacheEntries int
 	AllowQUIC       bool
+	Trace           bool
 	ActiveStreams   int64
 	TotalStreams    int64
 	Failures        int64
 }
 
 func NewServerWithOptions(opt Options) *Server {
-	return &Server{
+	rm := strings.TrimSpace(strings.ToLower(opt.RouteMode))
+	if rm != "proxy" && rm != "direct" {
+		rm = "smart"
+	}
+	s := &Server{
 		dialer: net.Dialer{
 			Timeout:   15 * time.Second,
 			KeepAlive: 30 * time.Second,
 		},
-		upstreamDNS: opt.UpstreamDNS,
-		dnsPort:     "53",
-		tunIP:       opt.TunIP,
-		tunIPParsed: net.ParseIP(opt.TunIP),
-		verbose:     opt.Verbose,
-		trace:       opt.Trace,
-		udpDirect:   opt.UDPDirect,
-		allowQUIC:   opt.AllowQUIC,
-		hub:         opt.Hub,
-		dotPool:     make(chan net.Conn, 4),
-		dnsCache:    newDNSCache(),
-		dnsInFlight: make(map[string]*dnsFlight),
+		upstreamDNS:   opt.UpstreamDNS,
+		dnsPort:       "53",
+		tunIP:         opt.TunIP,
+		tunIPParsed:   net.ParseIP(opt.TunIP),
+		verbose:       opt.Verbose,
+		udpDirect:     opt.UDPDirect,
+		allowQUIC:     opt.AllowQUIC,
+		routeMode:     rm,
+		directDomains: parseDomainSuffixSet(opt.DirectDomains),
+		proxyDomains:  parseDomainSuffixSet(opt.ProxyDomains),
+		hub:           opt.Hub,
+		dotPool:       make(chan pooledDoTConn, 8),
+		dnsCache:      newDNSCache(),
+		dnsInFlight:   make(map[string]*dnsFlight),
+		domesticIPs:   make(map[[4]byte]time.Time),
 	}
+	s.trace.Store(opt.Trace)
+	s.plainDNSServers = buildDNSServers(opt.UpstreamDNS)
+	s.plainDNSTargets = make([]string, len(s.plainDNSServers))
+	for i, srv := range s.plainDNSServers {
+		s.plainDNSTargets[i] = net.JoinHostPort(srv, "53")
+	}
+	return s
+}
+
+// SetTrace 运行期动态开关逐流路由日志。
+func (s *Server) SetTrace(on bool) {
+	s.trace.Store(on)
+}
+
+// shouldProxyHost 按当前分流模式与自定义域名规则判断目标域名是否应走上游代理。
+func (s *Server) shouldProxyHost(host string) bool {
+	if s.routeMode == "direct" {
+		return false
+	}
+	if matchesSuffixSet(host, s.proxyDomains) {
+		return true
+	}
+	if matchesSuffixSet(host, s.directDomains) {
+		return false
+	}
+	if s.routeMode == "proxy" {
+		return true
+	}
+	return !isDomesticHost(host)
 }
 
 func NewServer(upstreamDNS, tunIP string, verbose bool, hub *logs.Hub) *Server {
@@ -455,20 +513,31 @@ func (s *Server) dial(target string) (net.Conn, error) {
 
 	// 手写 CONNECT 响应解析：标准库会把无 Content-Length 的响应当成
 	// 「读到 EOF」的正文，一读就把隧道数据吃掉。
-	br := bufio.NewReader(conn)
+	// 使用池化的 bufio.Reader，握手完成后立即归还；绝大多数情况 Buffered()==0 直接返回裸 conn，
+	// 避免为每条活跃 TCP 连接长期驻留 4 KiB 缓冲。
+	br := connectReaderPool.Get().(*bufio.Reader)
+	br.Reset(conn)
+	releaseReader := func() {
+		br.Reset(nil)
+		connectReaderPool.Put(br)
+	}
+
 	status, err := br.ReadString('\n')
 	if err != nil {
+		releaseReader()
 		conn.Close()
 		s.noteProxyFailure(err)
 		return nil, fmt.Errorf("读取上游响应失败: %w", err)
 	}
 	for i := 0; ; i++ {
 		if i >= 64 {
+			releaseReader()
 			conn.Close()
 			return nil, fmt.Errorf("上游代理响应头过多")
 		}
 		line, err := br.ReadString('\n')
 		if err != nil {
+			releaseReader()
 			conn.Close()
 			s.noteProxyFailure(err)
 			return nil, fmt.Errorf("读取上游响应头失败: %w", err)
@@ -478,6 +547,7 @@ func (s *Server) dial(target string) (net.Conn, error) {
 		}
 	}
 	if !isHTTP200Status(status) {
+		releaseReader()
 		conn.Close()
 		// 代理活着、只是拒绝这个目标，不算代理故障，不能累计。
 		s.noteProxySuccess()
@@ -485,9 +555,19 @@ func (s *Server) dial(target string) (net.Conn, error) {
 	}
 	s.noteProxySuccess()
 
+	var leftover []byte
+	if n := br.Buffered(); n > 0 {
+		leftover = make([]byte, n)
+		_, _ = io.ReadFull(br, leftover)
+	}
+	releaseReader()
+
 	_ = conn.SetDeadline(time.Time{})
 	tuneConn(conn)
-	return &bufferedConn{Conn: conn, r: br}, nil
+	if len(leftover) == 0 {
+		return conn, nil
+	}
+	return &bufferedConn{Conn: conn, left: leftover}, nil
 }
 
 // isHTTP200Status 严格校验 HTTP CONNECT 响应状态行是否为 200。
@@ -510,13 +590,29 @@ func isHTTP200Status(status string) bool {
 	return next == ' ' || next == '\r' || next == '\n'
 }
 
-// bufferedConn 让已被 bufio 预读的连接继续可读。
-type bufferedConn struct {
-	net.Conn
-	r *bufio.Reader
+var connectReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, 4096)
+	},
 }
 
-func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+// bufferedConn 让握手阶段被预读出少量后续字节的连接继续可读，读空后直通底层 Conn。
+type bufferedConn struct {
+	net.Conn
+	left []byte
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	if len(c.left) > 0 {
+		n := copy(p, c.left)
+		c.left = c.left[n:]
+		if len(c.left) == 0 {
+			c.left = nil
+		}
+		return n, nil
+	}
+	return c.Conn.Read(p)
+}
 
 // CloseWrite 透传给底层连接。
 //
@@ -636,11 +732,14 @@ func (s *Server) SnapshotState() InternalState {
 	s.mu.RUnlock()
 	return InternalState{
 		Upstream:        upstream,
+		RouteMode:       s.routeMode,
+		UDPMode:         s.UDPMode(),
 		ProxyFailStreak: s.proxyFailStreak.Load(),
 		DoTAddr:         dotAddr,
 		DoTPoolIdle:     len(s.dotPool),
 		DNSCacheEntries: s.dnsCache.len(),
 		AllowQUIC:       s.allowQUIC,
+		Trace:           s.trace.Load(),
 		ActiveStreams:   s.activeStreams.Load(),
 		TotalStreams:    s.totalStreams.Load(),
 		Failures:        s.failures.Load(),
@@ -681,6 +780,23 @@ func (s *Server) handle(conn net.Conn) {
 	streamConn := conn
 
 	switch string(magic[:]) {
+	case protocol.MuxMagic:
+		_ = conn.SetDeadline(time.Time{})
+		sess, err := protocol.NewServerMux(conn)
+		if err != nil {
+			if s.verbose && !isProbeClose(err) {
+				s.logf("复用通道握手失败 %s: %v", conn.RemoteAddr(), err)
+			}
+			return
+		}
+		defer sess.Close()
+		for {
+			st, err := sess.AcceptStream()
+			if err != nil {
+				return
+			}
+			go s.handle(st)
+		}
 	case protocol.SecureMagic:
 		if len(authKey) != protocol.KeySize {
 			if s.verbose {
@@ -875,7 +991,8 @@ func (s *Server) proxyTCPUpstream(client net.Conn, hdr *protocol.Header) {
 		return
 	}
 
-	prefix := sniffPrefix(client)
+	sniffBp := sniffBufPool.Get().(*[]byte)
+	prefix := sniffPrefixInto(client, *sniffBp)
 	host := hdr.IP().String()
 	named := false
 	if name := sniffHost(prefix); name != "" {
@@ -895,22 +1012,35 @@ func (s *Server) proxyTCPUpstream(client net.Conn, hdr *protocol.Header) {
 	// 兼顾确实需要代理的裸 TCP 场景。
 	var remote net.Conn
 	var err error
-	if s.trace {
+	useProxy := (named && s.shouldProxyHost(host)) || (!named && s.routeMode == "proxy")
+	if s.trace.Load() {
 		route := "直连"
-		if named && !isDomesticHost(host) {
+		if useProxy {
 			route = "代理"
 		}
 		s.logf("[trace] TCP %s (ip %s) → %s", target, hdr.IP(), route)
 	}
-	if named && !isDomesticHost(host) {
+	if useProxy {
 		remote, err = s.dial(target)
+		if err != nil {
+			// 上游代理拒绝或节点异常时尝试短超时直连兜底，避免未命中白名单的
+			// 国内域名/CDN 被代理拒连后直接失败。
+			quick := s.dialer
+			quick.Timeout = 4 * time.Second
+			if directConn, directErr := quick.Dial("tcp", target); directErr == nil {
+				tuneConn(directConn)
+				remote, err = directConn, nil
+			}
+		}
 	} else {
 		// 裸 TCP 直连给短超时：目标是黑洞时不必让手机干等 15 秒，
 		// 快速失败后还有回退代理的机会。
 		quick := s.dialer
 		quick.Timeout = 5 * time.Second
 		remote, err = quick.Dial("tcp", target)
-		if err != nil && s.Upstream() != "" {
+		if err == nil {
+			tuneConn(remote)
+		} else if s.Upstream() != "" {
 			// 直连失败就试代理，不区分「嗅不到域名」还是「国内域名」：
 			// 国内名单是后缀启发式，误判（自建、跨境 CDN、被墙的国内域名）
 			// 时如果不回退，用户看到的就是「这个 App 不走代理」。
@@ -918,6 +1048,7 @@ func (s *Server) proxyTCPUpstream(client net.Conn, hdr *protocol.Header) {
 		}
 	}
 	if err != nil {
+		sniffBufPool.Put(sniffBp)
 		// 已经回过 OK，无法再改状态字节，只能断开让手机侧感知失败。
 		s.failures.Add(1)
 		if s.verbose {
@@ -927,13 +1058,16 @@ func (s *Server) proxyTCPUpstream(client net.Conn, hdr *protocol.Header) {
 	}
 	defer remote.Close()
 
-	// 嗅探读到的首包必须原样转给目标，不能丢。
+	// 嗅探读到的首包必须原样转给目标，不能丢；写完立即归还池化缓冲。
 	if len(prefix) > 0 {
-		n, err := remote.Write(prefix)
+		n, writeErr := remote.Write(prefix)
+		sniffBufPool.Put(sniffBp)
 		s.bytesUp.Add(int64(n))
-		if err != nil {
+		if writeErr != nil {
 			return
 		}
+	} else {
+		sniffBufPool.Put(sniffBp)
 	}
 
 	s.pipeStreams(client, remote)
@@ -956,7 +1090,7 @@ func (s *Server) proxyUDP(client net.Conn, hdr *protocol.Header) {
 	}
 	if !s.allowQUIC && hdr.Port == 443 {
 		// 禁用 QUIC（UDP 443），促使 Google Play / Cronet 立即回退 TCP HTTPS 走 SNI 域名分流。
-		if s.trace {
+		if s.trace.Load() {
 			s.logf("[trace] UDP %s → 拒绝(禁用QUIC)", target)
 		}
 		_, _ = client.Write([]byte{protocol.StatusRefused})
@@ -964,7 +1098,7 @@ func (s *Server) proxyUDP(client net.Conn, hdr *protocol.Header) {
 	}
 
 	remote, route := s.dialUDP(target)
-	if s.trace && hdr.Port != 53 {
+	if s.trace.Load() && hdr.Port != 53 {
 		s.logf("[trace] UDP %s → %s", target, route)
 	}
 	if remote == nil {
@@ -985,12 +1119,11 @@ func (s *Server) proxyUDP(client net.Conn, hdr *protocol.Header) {
 	upBuf := *upBp
 	downBuf := *downBp
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	done := make(chan struct{})
 
-	// 手机 → 目标（两个方向各自持有独立缓冲，避免并发读写竞争）
+	// 手机 → 目标（当前 goroutine 承担下行，少开 1 个空闲等待 goroutine）
 	go func() {
-		defer wg.Done()
+		defer close(done)
 		for {
 			payload, err := protocol.ReadFrame(client, upBuf)
 			if err != nil {
@@ -1005,23 +1138,20 @@ func (s *Server) proxyUDP(client net.Conn, hdr *protocol.Header) {
 	}()
 
 	// 目标 → 手机
-	go func() {
-		defer wg.Done()
-		for {
-			_ = remote.SetReadDeadline(time.Now().Add(2 * time.Minute))
-			n, err := remote.Read(downBuf)
-			if err != nil {
-				client.Close()
-				return
-			}
-			if err := protocol.WriteFrame(client, downBuf[:n]); err != nil {
-				return
-			}
-			s.bytesDown.Add(int64(n))
+	for {
+		_ = remote.SetReadDeadline(time.Now().Add(2 * time.Minute))
+		n, err := remote.Read(downBuf)
+		if err != nil {
+			client.Close()
+			break
 		}
-	}()
+		if err := protocol.WriteFrame(client, downBuf[:n]); err != nil {
+			break
+		}
+		s.bytesDown.Add(int64(n))
+	}
 
-	wg.Wait()
+	<-done
 }
 
 // proxyDNSUDP 把一条手机 UDP DNS 会话翻译成 DoT 查询。
@@ -1140,7 +1270,6 @@ var (
 // 把上游代理的并发额度吃满后，新流排队，表现就是「下一会儿就卡死」。
 func (s *Server) pipeStreams(client, remote net.Conn) {
 	var (
-		wg          sync.WaitGroup
 		armOnce     sync.Once
 		timerMu     sync.Mutex
 		graceTimer  *time.Timer
@@ -1159,25 +1288,24 @@ func (s *Server) pipeStreams(client, remote net.Conn) {
 		})
 	}
 
-	wg.Add(2)
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(done)
 		bp := copyBufPool.Get().(*[]byte)
 		defer copyBufPool.Put(bp)
 		_, _ = io.CopyBuffer(countingWriter{remote, &s.bytesUp}, client, *bp)
 		closeWrite(remote)
 		armGrace()
 	}()
-	go func() {
-		defer wg.Done()
-		bp := copyBufPool.Get().(*[]byte)
-		defer copyBufPool.Put(bp)
-		_, _ = io.CopyBuffer(countingWriter{client, &s.bytesDown}, remote, *bp)
-		closeWrite(client)
-		armGrace()
-	}()
 
-	wg.Wait()
+	// 当前 goroutine 直接执行下行拷贝，每条 TCP 流省去 1 个空闲等待 goroutine。
+	downBp := copyBufPool.Get().(*[]byte)
+	_, _ = io.CopyBuffer(countingWriter{client, &s.bytesDown}, remote, *downBp)
+	copyBufPool.Put(downBp)
+	closeWrite(client)
+	armGrace()
+
+	<-done
 	timerMu.Lock()
 	streamsDone = true
 	if graceTimer != nil {

@@ -16,7 +16,19 @@ function matchFilter(entry: LogEntry, filter: Filter): boolean {
   return entry.level === 'error';
 }
 
-export const LogPanel = memo(function LogPanel({ logs }: { logs: LogEntry[] }) {
+interface LogPanelProps {
+  logs: LogEntry[];
+  onClear?: () => void;
+  trace?: boolean;
+  onToggleTrace?: (enabled: boolean) => void;
+}
+
+export const LogPanel = memo(function LogPanel({
+  logs,
+  onClear,
+  trace = false,
+  onToggleTrace,
+}: LogPanelProps) {
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [paused, setPaused] = useState(false);
@@ -66,6 +78,20 @@ export const LogPanel = memo(function LogPanel({ logs }: { logs: LogEntry[] }) {
     });
   };
 
+  const handleExport = () => {
+    if (visible.length === 0) return;
+    const text = visible
+      .map((e) => `${e.time} [${e.level.toUpperCase()}] ${e.message}`)
+      .join('\n');
+    const blob = new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rvt-logs-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <section className="card log-page">
       <div className="card-head">
@@ -90,12 +116,23 @@ export const LogPanel = memo(function LogPanel({ logs }: { logs: LogEntry[] }) {
                 key={f.id}
                 type="button"
                 className={filter === f.id ? 'seg-btn seg-btn-active' : 'seg-btn'}
+                aria-pressed={filter === f.id}
                 onClick={() => setFilter(f.id)}
               >
                 {f.label}
               </button>
             ))}
           </div>
+          {onToggleTrace && (
+            <button
+              type="button"
+              className={trace ? 'btn btn-ghost btn-trace-on' : 'btn btn-ghost'}
+              onClick={() => onToggleTrace(!trace)}
+              title="开启后在日志中打印每条 TCP/UDP/DNS 的域名与分流去向"
+            >
+              {trace ? 'Trace 开' : 'Trace 关'}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-ghost"
@@ -104,6 +141,24 @@ export const LogPanel = memo(function LogPanel({ logs }: { logs: LogEntry[] }) {
           >
             {copied ? '已复制' : '复制'}
           </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={handleExport}
+            disabled={visible.length === 0}
+          >
+            导出
+          </button>
+          {onClear && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={onClear}
+              disabled={logs.length === 0}
+            >
+              清空
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-ghost"
@@ -130,8 +185,8 @@ export const LogPanel = memo(function LogPanel({ logs }: { logs: LogEntry[] }) {
             {filter === 'all' && !query.trim() ? '暂无运行日志' : '当前筛选条件下没有日志'}
           </div>
         )}
-        {visible.map((entry) => (
-          <div key={`${entry.time}|${entry.level}|${entry.message}`} className={`log-row log-${entry.level}`}>
+        {visible.map((entry, idx) => (
+          <div key={`${entry.time}|${idx}`} className={`log-row log-${entry.level}`}>
             <span className="log-time mono">{formatClock(entry.time)}</span>
             <span className="log-level">{entry.level.toUpperCase()}</span>
             <span className="log-msg">{entry.message}</span>

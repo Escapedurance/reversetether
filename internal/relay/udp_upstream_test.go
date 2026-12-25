@@ -16,14 +16,19 @@ import (
 // fakeSOCKSUDP 是最简 SOCKS5 UDP 服务端：接受 UDP ASSOCIATE，并把收到的
 // 数据报原样回显（保持 SOCKS5 头不变），用来验证中继的上游 UDP 通路。
 type fakeSOCKSUDP struct {
-	addr   string
-	refuse bool
+	addr      string
+	refuse    bool
+	blackhole bool
 
 	mu   sync.Mutex
 	seen []string // 收到的目标地址（ATYP + ADDR + PORT 原文）
 }
 
 func newFakeSOCKSUDP(t *testing.T, refuse bool) *fakeSOCKSUDP {
+	return newFakeSOCKSUDPWithOpts(t, refuse, false)
+}
+
+func newFakeSOCKSUDPWithOpts(t *testing.T, refuse, blackhole bool) *fakeSOCKSUDP {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -34,7 +39,7 @@ func newFakeSOCKSUDP(t *testing.T, refuse bool) *fakeSOCKSUDP {
 		ln.Close()
 		t.Fatalf("假代理 UDP 监听失败: %v", err)
 	}
-	f := &fakeSOCKSUDP{addr: ln.Addr().String(), refuse: refuse}
+	f := &fakeSOCKSUDP{addr: ln.Addr().String(), refuse: refuse, blackhole: blackhole}
 
 	go func() {
 		for {
@@ -69,7 +74,9 @@ func newFakeSOCKSUDP(t *testing.T, refuse bool) *fakeSOCKSUDP {
 					f.record(string(buf[3:end]))
 				}
 			}
-			_, _ = pc.WriteTo(buf[:n], from)
+			if !f.blackhole {
+				_, _ = pc.WriteTo(buf[:n], from)
+			}
 		}
 	}()
 
@@ -293,6 +300,41 @@ func TestProxyUDPAllowsQUICWhenEnabled(t *testing.T) {
 	got, err := protocol.ReadFrame(conn, buf)
 	if err != nil {
 		t.Fatalf("允许 QUIC 后未收到回包: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("回包不一致: %q", got)
+	}
+}
+
+// TestProxyUDPFallbackWhenUpstreamBlackholes 覆盖「代理接受 UDP ASSOCIATE 但静默丢包」：
+// 探测超时后必须自动退回直连，避免国内游戏 KCP/UDP 掉进黑洞。
+func TestProxyUDPFallbackWhenUpstreamBlackholes(t *testing.T) {
+	if !loopback.UDPLoopbackSupported() {
+		t.Skip("本机 UDP 回环不通，跳过")
+	}
+	echo := udpEchoServer(t)
+	fake := newFakeSOCKSUDPWithOpts(t, false, true)
+	srv := NewServer("223.5.5.5", "", false, nil)
+	srv.SetUpstream(fake.addr)
+	relay := startServer(t, srv)
+
+	// 先触发一次公开地址探测，确认黑洞代理会被识别并缓存为不可用。
+	if srv.isUpstreamUDPWorking(fake.addr) {
+		t.Fatal("黑洞 UDP 代理不应通过探测")
+	}
+
+	conn := handshake(t, relay, protocol.NewHeader(protocol.ProtoUDP, echo.IP, uint16(echo.Port)))
+	defer conn.Close()
+
+	payload := []byte("fallback-from-blackhole")
+	if err := protocol.WriteFrame(conn, payload); err != nil {
+		t.Fatalf("发送帧失败: %v", err)
+	}
+	buf := make([]byte, 2048)
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := protocol.ReadFrame(conn, buf)
+	if err != nil {
+		t.Fatalf("黑洞代理退回直连后仍无回包: %v", err)
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("回包不一致: %q", got)

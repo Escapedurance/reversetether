@@ -74,6 +74,21 @@ func BenchmarkSniffHTTPHost(b *testing.B) {
 	}
 }
 
+func BenchmarkIsDomesticHost(b *testing.B) {
+	hosts := []string{
+		"api.github.com",
+		"www.google.com",
+		"sns-webpic-qc.xhscdn.com",
+		"api.bilibili.com",
+		"142.250.190.46",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = isDomesticHost(hosts[i%len(hosts)])
+	}
+}
+
 func BenchmarkDNSCacheGet(b *testing.B) {
 	c := newDNSCache()
 	q := buildTestQuery(0x1234, "api.github.com")

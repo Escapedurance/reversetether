@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
   checkAttachments,
+  clearLogs,
   fetchDevices,
   fetchLogs,
   fetchState,
+  runDiagnose,
   saveConfig,
   setAutoStart,
   start,
@@ -15,6 +17,7 @@ import { useEventStream, type StreamEvent, type StreamStatus } from './useEventS
 import type {
   ConfigRequest,
   DeviceInfo,
+  DiagnoseReport,
   LogEntry,
   Mode,
   StartRequest,
@@ -47,6 +50,8 @@ export interface BackendStore {
   doSetAutoStart: (enabled: boolean) => Promise<void>;
   doCheckAttachments: (serial: string) => Promise<void>;
   doUpdateAttachments: (req: UpdateAttachmentRequest) => Promise<void>;
+  doClearLogs: () => Promise<void>;
+  doDiagnose: () => Promise<DiagnoseReport>;
   clearApiError: () => void;
 }
 
@@ -212,6 +217,25 @@ export function useBackend(): BackendStore {
     [runAction, refresh],
   );
 
+  const doClearLogs = useCallback(async () => {
+    try {
+      await clearLogs();
+      seenLogs.current.clear();
+      setLogs([]);
+      setApiError('');
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err);
+      setApiError(msg);
+    }
+  }, []);
+
+  const doDiagnose = useCallback(async (): Promise<DiagnoseReport> => {
+    const report = await runDiagnose();
+    setApiError('');
+    return report;
+  }, []);
+
   return {
     state,
     devices,
@@ -230,6 +254,8 @@ export function useBackend(): BackendStore {
     doSetAutoStart,
     doCheckAttachments,
     doUpdateAttachments,
+    doClearLogs,
+    doDiagnose,
     clearApiError,
   };
 }

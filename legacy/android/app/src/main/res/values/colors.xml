@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 与 ui/Theme.kt 的 Rvt.Bg 保持一致，避免冷启动闪白。 -->
-    <color name="rvt_bg">#FFFEF3C7</color>
+    <!-- 与 ui/Theme.kt 默认夜色玻璃拟态背景 (#0B1322) 保持一致，避免冷启动闪白。 -->
+    <color name="rvt_bg">#FF0B1322</color>
 </resources>

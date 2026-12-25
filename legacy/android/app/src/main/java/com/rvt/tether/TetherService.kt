@@ -237,7 +237,9 @@ class TetherService : VpnService() {
 
         const val TUN_IPV4 = "10.66.0.1"
         const val TUN_IPV6 = "fd66::1"
-        const val MTU = 1500
+        // 借鉴 sing-tun / mihomo：VpnService TUN 为本机内存接口且在 gVisor 做 L4 终结，
+        // 9000 MTU 不会引起公网分片，可将 TUN read/write 系统调用与包分配次数降低约 6 倍。
+        const val MTU = 9000
         const val DEFAULT_PORT = 31416
 
         private const val CHANNEL_ID = "rvt_tunnel"

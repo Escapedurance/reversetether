@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -14,6 +15,13 @@ const (
 	sniffWait = 1 * time.Second
 )
 
+var sniffBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, sniffLimit)
+		return &b
+	},
+}
+
 var httpMethodPrefixes = [][]byte{
 	[]byte("GET "), []byte("POST "), []byte("HEAD "), []byte("PUT "),
 	[]byte("DELETE "), []byte("PATCH "), []byte("OPTIONS "),
@@ -21,19 +29,23 @@ var httpMethodPrefixes = [][]byte{
 }
 
 func sniffPrefix(conn net.Conn) []byte {
-	buf := make([]byte, sniffLimit)
+	return sniffPrefixInto(conn, make([]byte, sniffLimit))
+}
+
+func sniffPrefixInto(conn net.Conn, buf []byte) []byte {
 	total := 0
 	deadline := time.Now().Add(sniffWait)
-	for total < sniffLimit {
-		_ = conn.SetReadDeadline(deadline)
+	_ = conn.SetReadDeadline(deadline)
+	for total < len(buf) {
 		n, err := conn.Read(buf[total:])
 		if n > 0 {
 			total += n
 			if sniffHost(buf[:total]) != "" {
 				break
 			}
-			// 非 TLS/HTTP 协议立即退出，避免裸 TCP 白等 sniffWait 超时。
-			if !couldBeTLSOrHTTP(buf[:total]) {
+			// 非 TLS/HTTP 协议，或完整 HTTP 请求头/完整 TLS ClientHello 已收齐仍无域名
+			// （如国内 App 常用的 IP-Host HTTPDNS、无 SNI 的 IP-TLS），立即退出避免白等 1 秒。
+			if !couldBeTLSOrHTTP(buf[:total]) || isPrefixComplete(buf[:total]) {
 				break
 			}
 		}
@@ -64,6 +76,17 @@ func couldBeTLSOrHTTP(b []byte) bool {
 		}
 	}
 	return false
+}
+
+// isPrefixComplete 判断首包是否已包含完整的 TLS Record 或完整 HTTP 请求头。
+// 一旦收齐却仍未提取到域名（例如 Host 为裸 IP 的 HTTPDNS 请求，或不带 SNI 的 TLS），
+// 继续等待后续字节也不会出现域名，应立即结束嗅探避免平白增加 1 秒延迟。
+func isPrefixComplete(b []byte) bool {
+	if len(b) >= 5 && b[0] == 0x16 && b[1] == 0x03 {
+		recLen := int(binary.BigEndian.Uint16(b[3:5]))
+		return len(b) >= 5+recLen
+	}
+	return bytes.Contains(b, []byte("\r\n\r\n"))
 }
 
 func sniffHost(b []byte) string {

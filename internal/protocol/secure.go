@@ -69,13 +69,13 @@ func GenerateKey() ([]byte, error) {
 
 // deriveDirKey 从 PSK + 双方 Nonce + 方向标签派生独立的 32 字节会话密钥。
 // 这样每条流、每个方向都使用完全不同的密钥，即使重用同一 PSK 也不会产生 nonce 碰撞。
-func deriveDirKey(psk, clientNonce, serverNonce []byte, label string) []byte {
-	h := sha256.New()
-	h.Write(psk)
-	h.Write(clientNonce)
-	h.Write(serverNonce)
-	h.Write([]byte(label))
-	return h.Sum(nil)
+func deriveDirKey(psk, clientNonce, serverNonce []byte, label string) [KeySize]byte {
+	var buf [KeySize + NonceSize*2 + 16]byte
+	n := copy(buf[:], psk)
+	n += copy(buf[n:], clientNonce)
+	n += copy(buf[n:], serverNonce)
+	n += copy(buf[n:], label)
+	return sha256.Sum256(buf[:n])
 }
 
 func makeSeqNonce(seq uint64) [gcmNonceSize]byte {
@@ -120,32 +120,33 @@ func ClientSecureHandshakeWithAEAD(conn net.Conn, key []byte, aead cipher.AEAD, 
 		return nil, 0, err
 	}
 
-	aad := make([]byte, 0, 5+NonceSize)
-	aad = append(aad, SecureMagic...)
-	aad = append(aad, SecureVersion)
-	aad = append(aad, clientNonce[:]...)
+	var aadBuf [5 + NonceSize]byte
+	copy(aadBuf[0:4], SecureMagic)
+	aadBuf[4] = SecureVersion
+	copy(aadBuf[5:], clientNonce[:])
 
-	plainHdr := hdr.Encode()
-	encHdr := aead.Seal(nil, hdrNonce[:], plainHdr, aad)
+	var plainHdrBuf [MaxHeaderLen]byte
+	plainHdrLen := hdr.EncodeTo(plainHdrBuf[:])
 
-	// 组装一次写出，减少小包系统调用。
-	pkt := make([]byte, 0, 5+NonceSize+gcmNonceSize+2+len(encHdr))
-	pkt = append(pkt, SecureMagic...)
-	pkt = append(pkt, SecureVersion)
-	pkt = append(pkt, clientNonce[:]...)
-	pkt = append(pkt, hdrNonce[:]...)
-	var lenBuf [2]byte
-	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(encHdr)))
-	pkt = append(pkt, lenBuf[:]...)
-	pkt = append(pkt, encHdr...)
+	// 组装一次写出，全部在栈上完成，避免热路径堆分配。
+	var pktBuf [5 + NonceSize + gcmNonceSize + 2 + MaxHeaderLen + 32]byte
+	const encHdrOffset = 5 + NonceSize + gcmNonceSize + 2
+	encHdr := aead.Seal(pktBuf[encHdrOffset:encHdrOffset], hdrNonce[:], plainHdrBuf[:plainHdrLen], aadBuf[:])
 
-	if _, err := conn.Write(pkt); err != nil {
+	copy(pktBuf[0:4], SecureMagic)
+	pktBuf[4] = SecureVersion
+	copy(pktBuf[5:5+NonceSize], clientNonce[:])
+	copy(pktBuf[5+NonceSize:5+NonceSize+gcmNonceSize], hdrNonce[:])
+	binary.BigEndian.PutUint16(pktBuf[5+NonceSize+gcmNonceSize:encHdrOffset], uint16(len(encHdr)))
+
+	if _, err := conn.Write(pktBuf[:encHdrOffset+len(encHdr)]); err != nil {
 		return nil, 0, err
 	}
 
-	// 读取服务端认证应答：serverNonce(16) + respNonce(12) + sealed(1 + 16) = 45 字节。
+	// 读取服务端认证应答：serverNonce(16) + respNonce(12) + sealed(1 + overhead)。
 	respLen := NonceSize + gcmNonceSize + 1 + aead.Overhead()
-	respBuf := make([]byte, respLen)
+	var respArr [NonceSize + gcmNonceSize + 1 + 32]byte
+	respBuf := respArr[:respLen]
 	if _, err := io.ReadFull(conn, respBuf); err != nil {
 		return nil, 0, err
 	}
@@ -153,20 +154,21 @@ func ClientSecureHandshakeWithAEAD(conn net.Conn, key []byte, aead cipher.AEAD, 
 	respNonce := respBuf[NonceSize : NonceSize+gcmNonceSize]
 	encStatus := respBuf[NonceSize+gcmNonceSize:]
 
-	respAAD := make([]byte, 0, 5+NonceSize*2)
-	respAAD = append(respAAD, SecureMagic...)
-	respAAD = append(respAAD, SecureVersion)
-	respAAD = append(respAAD, clientNonce[:]...)
-	respAAD = append(respAAD, serverNonce...)
+	var respAAD [5 + NonceSize*2]byte
+	copy(respAAD[0:4], SecureMagic)
+	respAAD[4] = SecureVersion
+	copy(respAAD[5:5+NonceSize], clientNonce[:])
+	copy(respAAD[5+NonceSize:], serverNonce)
 
-	plainStatus, err := aead.Open(nil, respNonce, encStatus, respAAD)
+	var plainStatusBuf [1]byte
+	plainStatus, err := aead.Open(plainStatusBuf[:0], respNonce, encStatus, respAAD[:])
 	if err != nil || len(plainStatus) != 1 {
 		return nil, 0, ErrAuthFailed
 	}
 
 	c2sKey := deriveDirKey(key, clientNonce[:], serverNonce, "rvts-c2s")
 	s2cKey := deriveDirKey(key, clientNonce[:], serverNonce, "rvts-s2c")
-	sc, err := newSecureConn(conn, c2sKey, s2cKey)
+	sc, err := newSecureConn(conn, c2sKey[:], s2cKey[:])
 	if err != nil {
 		return nil, 0, err
 	}
@@ -204,25 +206,26 @@ func ServerSecureHandshakeWithAEAD(conn net.Conn, key []byte, aead cipher.AEAD) 
 	if prefix[0] != SecureVersion {
 		return nil, nil, ErrBadVersion
 	}
-	clientNonce := make([]byte, NonceSize)
-	copy(clientNonce, prefix[1:1+NonceSize])
+	var clientNonce [NonceSize]byte
+	copy(clientNonce[:], prefix[1:1+NonceSize])
 	hdrNonce := prefix[1+NonceSize : 1+NonceSize+gcmNonceSize]
 	encLen := int(binary.BigEndian.Uint16(prefix[1+NonceSize+gcmNonceSize:]))
 	if encLen <= aead.Overhead() || encLen > 128 {
 		return nil, nil, ErrAuthFailed
 	}
 
-	encHdr := make([]byte, encLen)
+	var encHdrArr [128]byte
+	encHdr := encHdrArr[:encLen]
 	if _, err := io.ReadFull(conn, encHdr); err != nil {
 		return nil, nil, err
 	}
 
-	aad := make([]byte, 0, 5+NonceSize)
-	aad = append(aad, SecureMagic...)
-	aad = append(aad, SecureVersion)
-	aad = append(aad, clientNonce...)
+	var aadBuf [5 + NonceSize]byte
+	copy(aadBuf[0:4], SecureMagic)
+	aadBuf[4] = SecureVersion
+	copy(aadBuf[5:], clientNonce[:])
 
-	plainHdr, err := aead.Open(nil, hdrNonce, encHdr, aad)
+	plainHdr, err := aead.Open(encHdr[:0], hdrNonce, encHdr, aadBuf[:])
 	if err != nil {
 		return nil, nil, ErrAuthFailed
 	}
@@ -240,27 +243,28 @@ func ServerSecureHandshakeWithAEAD(conn net.Conn, key []byte, aead cipher.AEAD) 
 		if _, err := io.ReadFull(rand.Reader, respNonce[:]); err != nil {
 			return nil, err
 		}
-		respAAD := make([]byte, 0, 5+NonceSize*2)
-		respAAD = append(respAAD, SecureMagic...)
-		respAAD = append(respAAD, SecureVersion)
-		respAAD = append(respAAD, clientNonce...)
-		respAAD = append(respAAD, serverNonce[:]...)
+		var respAAD [5 + NonceSize*2]byte
+		copy(respAAD[0:4], SecureMagic)
+		respAAD[4] = SecureVersion
+		copy(respAAD[5:5+NonceSize], clientNonce[:])
+		copy(respAAD[5+NonceSize:], serverNonce[:])
 
-		encStatus := aead.Seal(nil, respNonce[:], []byte{status}, respAAD)
-		resp := make([]byte, 0, NonceSize+gcmNonceSize+len(encStatus))
-		resp = append(resp, serverNonce[:]...)
-		resp = append(resp, respNonce[:]...)
-		resp = append(resp, encStatus...)
-		if _, err := conn.Write(resp); err != nil {
+		var respArr [NonceSize + gcmNonceSize + 1 + 32]byte
+		copy(respArr[0:NonceSize], serverNonce[:])
+		copy(respArr[NonceSize:NonceSize+gcmNonceSize], respNonce[:])
+		var stByte [1]byte
+		stByte[0] = status
+		encStatus := aead.Seal(respArr[NonceSize+gcmNonceSize:NonceSize+gcmNonceSize], respNonce[:], stByte[:], respAAD[:])
+		if _, err := conn.Write(respArr[:NonceSize+gcmNonceSize+len(encStatus)]); err != nil {
 			return nil, err
 		}
 		if status != StatusOK {
 			return conn, nil
 		}
-		c2sKey := deriveDirKey(key, clientNonce, serverNonce[:], "rvts-c2s")
-		s2cKey := deriveDirKey(key, clientNonce, serverNonce[:], "rvts-s2c")
+		c2sKey := deriveDirKey(key, clientNonce[:], serverNonce[:], "rvts-c2s")
+		s2cKey := deriveDirKey(key, clientNonce[:], serverNonce[:], "rvts-s2c")
 		// 服务端写方向用 s2cKey，读方向用 c2sKey。
-		return newSecureConn(conn, s2cKey, c2sKey)
+		return newSecureConn(conn, s2cKey[:], c2sKey[:])
 	}
 
 	return hdr, accept, nil

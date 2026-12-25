@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,8 +400,8 @@ func (s *adBlockServer) handleTCPConn(c net.Conn) {
 		return
 	}
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(resp)))
-	_, _ = c.Write(lenBuf[:])
-	_, _ = c.Write(resp)
+	bufs := net.Buffers{lenBuf[:], resp}
+	_, _ = bufs.WriteTo(c)
 }
 
 func readFullExact(c net.Conn, buf []byte) (int, error) {
@@ -423,29 +424,30 @@ func (s *adBlockServer) handleQueryForClient(clientIP string, pkt []byte) []byte
 	start := time.Now()
 	s.totalQueries.Add(1)
 
-	s.mu.Lock()
-	adBlock := s.adBlock
-	useDoT := s.useDoT
-	rebinding := s.rebindingDefense
-	ups := make([]*dnsUpstreamStat, len(s.upstreams))
-	copy(ups, s.upstreams)
-	s.mu.Unlock()
-
 	name, qtype, endOff, err := parseDNSQuestion(pkt)
 	if err == nil {
-		// 1. 广告域名拦截
+		// 1. 广告域名拦截（快路径：不复制上游列表）
+		s.mu.Lock()
+		adBlock := s.adBlock
+		s.mu.Unlock()
 		if adBlock && isAdDomain(name) {
 			s.blockedQueries.Add(1)
 			s.recordLatency(start)
 			return buildBlockedDNSResponse(pkt, qtype, endOff)
 		}
-		// 2. 高速 TTL 缓存查表（亚毫秒响应）
-		cacheKey := fmt.Sprintf("%s|%d", name, qtype)
-		if cached, stale := s.lookupCache(cacheKey, pkt[:2]); len(cached) > 0 {
+
+		// 2. 高速 TTL 缓存查表（亚毫秒响应，栈上构造缓存键避免 fmt.Sprintf 分配）
+		var keyBuf [272]byte
+		kb := append(keyBuf[:0], name...)
+		kb = append(kb, '|')
+		kb = strconv.AppendUint(kb, uint64(qtype), 10)
+		if cached, stale := s.lookupCacheBytes(kb, pkt[:2]); len(cached) > 0 {
 			s.cacheHits.Add(1)
 			s.recordLatency(start)
 			if stale {
 				// 临期缓存：先秒回旧结果，后台异步刷新保证后续请求同样零等待。
+				ups, useDoT, rebinding := s.snapshotUpstreams()
+				cacheKey := string(kb)
 				pktCopy := append([]byte(nil), pkt...)
 				go s.refreshCacheAsync(cacheKey, name, qtype, ups, useDoT, rebinding, pktCopy)
 			}
@@ -453,6 +455,7 @@ func (s *adBlockServer) handleQueryForClient(clientIP string, pkt []byte) []byte
 		}
 
 		// 3. Hedged Racing 多上游并发竞速（+ DoT 加密）
+		ups, useDoT, rebinding := s.snapshotUpstreams()
 		resp := s.queryUpstreamsRaced(ups, useDoT, pkt)
 		if len(resp) >= 12 {
 			// 4. DNS Rebinding 安全校验：阻止公网域名解析出私网/回环 IP 攻击本机或内网设备。
@@ -461,15 +464,26 @@ func (s *adBlockServer) handleQueryForClient(clientIP string, pkt []byte) []byte
 				s.recordLatency(start)
 				return buildRefusedDNSResponse(pkt, endOff)
 			}
-			s.storeCache(cacheKey, resp)
+			s.storeCache(string(kb), resp)
 		}
 		s.recordLatency(start)
 		return resp
 	}
 
+	ups, useDoT, _ := s.snapshotUpstreams()
 	resp := s.queryUpstreamsRaced(ups, useDoT, pkt)
 	s.recordLatency(start)
 	return resp
+}
+
+func (s *adBlockServer) snapshotUpstreams() (ups []*dnsUpstreamStat, useDoT, rebinding bool) {
+	s.mu.Lock()
+	useDoT = s.useDoT
+	rebinding = s.rebindingDefense
+	ups = make([]*dnsUpstreamStat, len(s.upstreams))
+	copy(ups, s.upstreams)
+	s.mu.Unlock()
+	return ups, useDoT, rebinding
 }
 
 func (s *adBlockServer) recordLatency(start time.Time) {
@@ -481,10 +495,10 @@ func (s *adBlockServer) recordLatency(start time.Time) {
 	s.latencySamples.Add(1)
 }
 
-func (s *adBlockServer) lookupCache(key string, txID []byte) (resp []byte, stale bool) {
+func (s *adBlockServer) lookupCacheBytes(key []byte, txID []byte) (resp []byte, stale bool) {
 	now := time.Now()
 	s.cacheMu.RLock()
-	entry, ok := s.cache[key]
+	entry, ok := s.cache[string(key)]
 	s.cacheMu.RUnlock()
 	if !ok || now.After(entry.expiresAt) || len(entry.resp) < 12 {
 		return nil, false
@@ -753,6 +767,13 @@ func (s *adBlockServer) forwardDNSDoT(udpAddr, sni string, pkt []byte) []byte {
 	return nil
 }
 
+var hotspotUDPDNSPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 4096)
+		return &b
+	},
+}
+
 func forwardDNSUDPWithTimeout(upstream string, pkt []byte, timeout time.Duration) []byte {
 	conn, err := net.DialTimeout("udp4", upstream, timeout)
 	if err != nil {
@@ -763,12 +784,17 @@ func forwardDNSUDPWithTimeout(upstream string, pkt []byte, timeout time.Duration
 	if _, err := conn.Write(pkt); err != nil {
 		return nil
 	}
-	resp := make([]byte, 4096)
-	n, err := conn.Read(resp)
+	bp := hotspotUDPDNSPool.Get().(*[]byte)
+	buf := *bp
+	n, err := conn.Read(buf)
 	if err != nil || n < 12 {
+		hotspotUDPDNSPool.Put(bp)
 		return nil
 	}
-	return resp[:n]
+	resp := make([]byte, n)
+	copy(resp, buf[:n])
+	hotspotUDPDNSPool.Put(bp)
+	return resp
 }
 
 // isPublicDomain 判断域名是否属于公网域名（排除 .local / .lan / .home / .internal / 单标签主机名与 Tailscale 内网域名）。
@@ -924,6 +950,7 @@ func buildRefusedDNSResponse(req []byte, qEnd int) []byte {
 }
 
 // parseDNSQuestion 解析标准 DNS 请求报文的第一个 Question（域名、QTYPE 与 Question 结束偏移）。
+// 使用栈上缓冲原地小写拼接，避免逐标签 slice/string 分配。
 func parseDNSQuestion(pkt []byte) (domain string, qtype uint16, endOff int, err error) {
 	if len(pkt) < 12 {
 		return "", 0, 0, errors.New("dns packet too short")
@@ -933,7 +960,8 @@ func parseDNSQuestion(pkt []byte) (domain string, qtype uint16, endOff int, err 
 		return "", 0, 0, errors.New("no question")
 	}
 	off := 12
-	var labels []string
+	var nameBuf [256]byte
+	dst := nameBuf[:0]
 	for off < len(pkt) {
 		l := int(pkt[off])
 		off++
@@ -943,7 +971,15 @@ func parseDNSQuestion(pkt []byte) (domain string, qtype uint16, endOff int, err 
 		if l&0xC0 != 0 || off+l > len(pkt) {
 			return "", 0, 0, errors.New("invalid label")
 		}
-		labels = append(labels, strings.ToLower(string(pkt[off:off+l])))
+		if len(dst) > 0 {
+			dst = append(dst, '.')
+		}
+		for _, b := range pkt[off : off+l] {
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			dst = append(dst, b)
+		}
 		off += l
 	}
 	if off+4 > len(pkt) {
@@ -951,7 +987,7 @@ func parseDNSQuestion(pkt []byte) (domain string, qtype uint16, endOff int, err 
 	}
 	qtype = binary.BigEndian.Uint16(pkt[off : off+2])
 	endOff = off + 4
-	return strings.Join(labels, "."), qtype, endOff, nil
+	return string(dst), qtype, endOff, nil
 }
 
 // buildBlockedDNSResponse 对被拦截的广告域名构造 0.0.0.0 / :: / NXDOMAIN 快速应答。

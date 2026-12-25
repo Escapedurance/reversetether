@@ -36,7 +36,9 @@ const (
 	// MaxInFlight 限制同时握手的 TCP 流数量，防止内存被大量 SYN 打爆。
 	MaxInFlight = 1024
 	// LinkQueue 是网卡与协议栈之间的收发队列长度。
-	LinkQueue = 1024
+	LinkQueue = 2048
+	// tunnelSockBuf 是设备端连接电脑中继的外层 TCP 缓冲大小（2 MiB）。
+	tunnelSockBuf = 2 << 20
 	// UDPIdleTimeout 是 UDP 会话的无流量回收时间。
 	UDPIdleTimeout = 2 * time.Minute
 )
@@ -83,14 +85,16 @@ type RingLog struct {
 
 const logCapacity = 200
 
-// Add 追加一条日志，超出上限时丢弃最早的行。
+// Add 追加一条日志，超出上限时丢弃最早的行（原地左移保持固定容量，避免底层数组漂移扩容）。
 func (l *RingLog) Add(msg string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.lines = append(l.lines, msg)
-	if len(l.lines) > logCapacity {
-		l.lines = l.lines[len(l.lines)-logCapacity:]
+	if len(l.lines) < logCapacity {
+		l.lines = append(l.lines, msg)
+		return
 	}
+	copy(l.lines, l.lines[1:])
+	l.lines[len(l.lines)-1] = msg
 }
 
 // Lines 返回当前所有日志行副本。
@@ -190,19 +194,140 @@ func BuildStack(cfg StackConfig) (*stack.Stack, *channel.Endpoint, error) {
 		{Destination: header.IPv4EmptySubnet, NIC: NICID},
 		{Destination: header.IPv6EmptySubnet, NIC: NICID},
 	})
+	tuneTCPStack(s)
 	return s, ep, nil
+}
+
+// tuneTCPStack 为用户态协议栈开启 SACK、CUBIC 与更大的自动调优收发窗口，
+// 并借鉴 sing-tun / mihomo 关闭 RACK 与 Nagle，避免虚拟 TUN 调度抖动被误判为丢包导致降速。
+func tuneTCPStack(s *stack.Stack) {
+	sack := tcpip.TCPSACKEnabled(true)
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack)
+
+	moderate := tcpip.TCPModerateReceiveBufferOption(true)
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &moderate)
+
+	// 关闭 RACK 丢包检测：在用户态 TUN 高负载 GC/调度抖动下，RACK 易将延迟抖动误判为丢包并砍半窗口。
+	recovery := tcpip.TCPRecovery(0)
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &recovery)
+
+	// 关闭 Nagle 延迟：本地 TUN 环回无需攒小包，避免交互与 ACK 额外 40ms 停顿。
+	delay := tcpip.TCPDelayEnabled(false)
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &delay)
+
+	cc := tcpip.CongestionControlOption("cubic")
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &cc)
+
+	rcvBuf := tcpip.TCPReceiveBufferSizeRangeOption{
+		Min:     4 << 10,
+		Default: 2 << 20,
+		Max:     4 << 20,
+	}
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &rcvBuf)
+
+	sndBuf := tcpip.TCPSendBufferSizeRangeOption{
+		Min:     4 << 10,
+		Default: 2 << 20,
+		Max:     4 << 20,
+	}
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &sndBuf)
+}
+
+func tuneTunnelConn(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetReadBuffer(tunnelSockBuf)
+		_ = tc.SetWriteBuffer(tunnelSockBuf)
+	}
 }
 
 // Forwarder 负责接管协议栈的 TCP/UDP 流并通过隧道转发到电脑中继。
 type Forwarder struct {
 	RelayAddr string
 	AuthKey   []byte
+	UseMux    bool
 	Dialer    net.Dialer
 	Stats     *Stats
 	Logf      func(format string, args ...any)
 
 	authOnce sync.Once
 	authAEAD cipher.AEAD
+
+	muxMu     sync.Mutex
+	muxPool   [2]*protocol.MuxSession
+	muxClosed bool
+	muxIdx    atomic.Uint32
+}
+
+// Close 关闭所有常驻多路复用连接（用于隧道停止时清理资源）。
+func (f *Forwarder) Close() {
+	f.muxMu.Lock()
+	f.muxClosed = true
+	pool := f.muxPool
+	f.muxPool = [2]*protocol.MuxSession{}
+	f.muxMu.Unlock()
+
+	for _, sess := range pool {
+		if sess != nil {
+			_ = sess.Close()
+		}
+	}
+}
+
+func (f *Forwarder) openMuxStream() (net.Conn, error) {
+	slot := int(f.muxIdx.Add(1)-1) % len(f.muxPool)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		f.muxMu.Lock()
+		if f.muxClosed {
+			f.muxMu.Unlock()
+			return nil, protocol.ErrMuxClosed
+		}
+		sess := f.muxPool[slot]
+		if sess == nil || sess.IsClosed() {
+			f.muxMu.Unlock()
+			raw, err := f.Dialer.Dial("tcp", f.RelayAddr)
+			if err != nil {
+				return nil, err
+			}
+			tuneTunnelConn(raw)
+			newSess, err := protocol.NewClientMux(raw)
+			if err != nil {
+				_ = raw.Close()
+				return nil, err
+			}
+			f.muxMu.Lock()
+			if f.muxClosed {
+				f.muxMu.Unlock()
+				_ = newSess.Close()
+				return nil, protocol.ErrMuxClosed
+			}
+			if cur := f.muxPool[slot]; cur != nil && !cur.IsClosed() {
+				// 并发拨号时已有其他 goroutine 建好新会话，复用已有的并关掉多余连接。
+				sess = cur
+				f.muxMu.Unlock()
+				_ = newSess.Close()
+			} else {
+				f.muxPool[slot] = newSess
+				sess = newSess
+				f.muxMu.Unlock()
+			}
+		} else {
+			f.muxMu.Unlock()
+		}
+
+		st, err := sess.OpenStream()
+		if err == nil {
+			return st, nil
+		}
+		_ = sess.Close()
+		f.muxMu.Lock()
+		if f.muxPool[slot] == sess {
+			f.muxPool[slot] = nil
+		}
+		f.muxMu.Unlock()
+	}
+	return nil, protocol.ErrMuxClosed
 }
 
 func (f *Forwarder) pskAEAD() cipher.AEAD {
@@ -344,7 +469,18 @@ func (f *Forwarder) ServeUDP(client *gonet.UDPConn, id stack.TransportEndpointID
 
 // DialTunnel 建立一条隧道连接并完成握手。
 func (f *Forwarder) DialTunnel(hdr protocol.Header) (net.Conn, error) {
-	conn, err := f.Dialer.Dial("tcp", f.RelayAddr)
+	var (
+		conn net.Conn
+		err  error
+	)
+	if f.UseMux {
+		conn, err = f.openMuxStream()
+	} else {
+		conn, err = f.Dialer.Dial("tcp", f.RelayAddr)
+		if err == nil {
+			tuneTunnelConn(conn)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +499,9 @@ func (f *Forwarder) DialTunnel(hdr protocol.Header) (net.Conn, error) {
 		conn = secConn
 		status = st
 	} else {
-		if _, err := conn.Write(hdr.Encode()); err != nil {
+		var hdrBuf [protocol.MaxHeaderLen]byte
+		n := hdr.EncodeTo(hdrBuf[:])
+		if _, err := conn.Write(hdrBuf[:n]); err != nil {
 			conn.Close()
 			return nil, err
 		}
@@ -391,24 +529,23 @@ func (f *Forwarder) DialTunnel(hdr protocol.Header) (net.Conn, error) {
 }
 
 // PipeBothWays 做全双工拷贝，单侧 EOF 时只关闭对侧的写方向。
+// 当前 goroutine 承担一个方向，相比双 goroutine + wg.Wait 每条流少开 1 个 goroutine。
 func PipeBothWays(a, b net.Conn) {
-	var wg sync.WaitGroup
-	wg.Add(2)
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(done)
 		bp := copyBufPool.Get().(*[]byte)
 		defer copyBufPool.Put(bp)
 		_, _ = io.CopyBuffer(a, b, *bp)
 		CloseWrite(a)
 	}()
-	go func() {
-		defer wg.Done()
-		bp := copyBufPool.Get().(*[]byte)
-		defer copyBufPool.Put(bp)
-		_, _ = io.CopyBuffer(b, a, *bp)
-		CloseWrite(b)
-	}()
-	wg.Wait()
+
+	bp := copyBufPool.Get().(*[]byte)
+	_, _ = io.CopyBuffer(b, a, *bp)
+	copyBufPool.Put(bp)
+	CloseWrite(b)
+
+	<-done
 }
 
 // CloseWrite 优先半关闭写端，不支持时退回整体关闭。

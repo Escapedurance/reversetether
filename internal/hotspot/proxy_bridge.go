@@ -16,6 +16,13 @@ const (
 	proxyDialTimeout       = 8 * time.Second
 )
 
+var proxyCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64*1024)
+		return &b
+	},
+}
+
 // UpstreamDetector 探测本机可用的上游代理（如 Clash 127.0.0.1:7890）。
 var UpstreamDetector func() string
 
@@ -261,26 +268,34 @@ func (b *proxyBridge) handleConn(client net.Conn) {
 	}
 	defer upConn.Close()
 
+	if tc, ok := client.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	if tc, ok := upConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+
 	// 将客户端的代理请求原样转发到本机上游代理（支持 CONNECT 与普通 HTTP）。
 	if err := req.WriteProxy(upConn); err != nil {
 		return
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(upConn, br)
+		defer close(done)
+		bp := proxyCopyBufPool.Get().(*[]byte)
+		defer proxyCopyBufPool.Put(bp)
+		_, _ = io.CopyBuffer(upConn, br, *bp)
 		if tc, ok := upConn.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(client, upConn)
-		if tc, ok := client.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		}
-	}()
-	wg.Wait()
+
+	bp := proxyCopyBufPool.Get().(*[]byte)
+	_, _ = io.CopyBuffer(client, upConn, *bp)
+	proxyCopyBufPool.Put(bp)
+	if tc, ok := client.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	<-done
 }

@@ -11,6 +11,11 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.rvt.tether.ui.RvtTheme
 import com.rvt.tether.ui.TetherScreen
 
@@ -33,16 +38,23 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 界面固定为浅色粘土风，系统栏图标必须用深色，否则深色系统下状态栏看不见。
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-        )
+        val prefs = getSharedPreferences("rvt_ui", MODE_PRIVATE)
+        val initialDark = prefs.getBoolean("dark_theme", true)
+        applySystemBars(initialDark)
         super.onCreate(savedInstanceState)
 
         setContent {
-            RvtTheme {
-                TetherScreen(onToggle = ::toggle)
+            var darkTheme by remember { mutableStateOf(initialDark) }
+            LaunchedEffect(darkTheme) {
+                applySystemBars(darkTheme)
+                prefs.edit().putBoolean("dark_theme", darkTheme).apply()
+            }
+            RvtTheme(darkTheme = darkTheme) {
+                TetherScreen(
+                    darkTheme = darkTheme,
+                    onToggleTheme = { darkTheme = !darkTheme },
+                    onToggle = ::toggle,
+                )
             }
         }
 
@@ -51,6 +63,15 @@ class MainActivity : ComponentActivity() {
         }
 
         applyIntent(intent)
+    }
+
+    private fun applySystemBars(darkTheme: Boolean) {
+        val style = if (darkTheme) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
 
     override fun onNewIntent(intent: Intent) {

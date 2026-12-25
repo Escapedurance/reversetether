@@ -3,6 +3,8 @@
 
 export type Mode = 'apk';
 
+export type RouteMode = 'smart' | 'proxy' | 'direct';
+
 export interface ModeInfo {
   id: Mode;
   name: string;
@@ -39,6 +41,38 @@ export interface Config {
   dns: string;
   waitSec: number;
   serial: string;
+  routeMode?: RouteMode;
+  proxyAddr?: string;
+  udpDirect?: boolean;
+  allowQUIC?: boolean;
+  directDomains?: string;
+  proxyDomains?: string;
+  autoConnect?: boolean;
+  trace?: boolean;
+}
+
+export interface RelayStatus {
+  routeMode: RouteMode;
+  upstream: string;
+  udpMode: 'direct' | 'proxy' | 'blackhole-direct' | string;
+  dotEnabled: boolean;
+  dotAddr?: string;
+  allowQUIC: boolean;
+  trace: boolean;
+}
+
+export interface DiagnoseItem {
+  id: string;
+  name: string;
+  status: 'ok' | 'warn' | 'error';
+  latencyMs?: number;
+  detail: string;
+}
+
+export interface DiagnoseReport {
+  checkedAt: string;
+  upstream?: string;
+  items: DiagnoseItem[];
 }
 
 export interface LinkStatus {
@@ -94,6 +128,8 @@ export interface State {
   version: string;
   serverTime: string;
   linkStatus: LinkStatus;
+  /** 当前运行中继的实时出口与分流状态 */
+  relayStatus?: RelayStatus;
   /** 开机自启项是否已启用 */
   autoStart: boolean;
   /** 注册表里记录的命令行；路径失效时用来提示用户 */
@@ -116,6 +152,14 @@ export interface StartRequest {
   dns: string;
   waitSec: number;
   serial: string;
+  routeMode?: RouteMode;
+  proxyAddr?: string;
+  udpDirect?: boolean;
+  allowQUIC?: boolean;
+  directDomains?: string;
+  proxyDomains?: string;
+  autoConnect?: boolean;
+  trace?: boolean;
 }
 
 export interface StopRequest {
@@ -128,6 +172,14 @@ export interface ConfigRequest {
   dns: string;
   waitSec: number;
   serial: string;
+  routeMode?: RouteMode;
+  proxyAddr?: string;
+  udpDirect?: boolean;
+  allowQUIC?: boolean;
+  directDomains?: string;
+  proxyDomains?: string;
+  autoConnect?: boolean;
+  trace?: boolean;
 }
 
 export interface ApiResponse {

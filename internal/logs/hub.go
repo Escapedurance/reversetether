@@ -53,22 +53,21 @@ func (h *Hub) Publish(level Level, format string, args ...any) {
 	}
 
 	h.mu.Lock()
-	h.history = append(h.history, e)
-	if len(h.history) > historyLimit {
-		h.history = h.history[len(h.history)-historyLimit:]
+	if len(h.history) < historyLimit {
+		h.history = append(h.history, e)
+	} else {
+		copy(h.history, h.history[1:])
+		h.history[len(h.history)-1] = e
 	}
-	subs := make([]chan Entry, 0, len(h.subs))
+	// 在持锁期间执行非阻塞发送：既消除每次 Publish 的切片分配，
+	// 也彻底避免解绑并发 close(ch) 导致的 send on closed channel panic。
 	for _, ch := range h.subs {
-		subs = append(subs, ch)
-	}
-	h.mu.Unlock()
-
-	for _, ch := range subs {
 		select {
 		case ch <- e:
 		default:
 		}
 	}
+	h.mu.Unlock()
 }
 
 // Info 记录一条普通日志。
@@ -97,6 +96,13 @@ func (h *Hub) Subscribe() (<-chan Entry, func()) {
 		}
 		h.mu.Unlock()
 	}
+}
+
+// Clear 清空当前保留的历史日志。
+func (h *Hub) Clear() {
+	h.mu.Lock()
+	h.history = nil
+	h.mu.Unlock()
 }
 
 // Since 返回时间晚于 since 的历史日志，按时间升序。

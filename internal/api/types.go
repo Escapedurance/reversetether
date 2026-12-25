@@ -14,6 +14,18 @@ const (
 	ModeAPK Mode = "apk"
 )
 
+// RouteMode 控制手机流量的分流策略。
+type RouteMode string
+
+const (
+	// RouteSmart 智能分流（默认）：国内白名单直连、其余走上游代理。
+	RouteSmart RouteMode = "smart"
+	// RouteProxy 全局代理：所有流量（含国内游戏/应用）统一走上游代理，用于绕过公司/校园网封锁。
+	RouteProxy RouteMode = "proxy"
+	// RouteDirect 纯直连：不接本机代理，所有流量经电脑网卡直连。
+	RouteDirect RouteMode = "direct"
+)
+
 type ModeInfo struct {
 	ID          Mode   `json:"id"`
 	Name        string `json:"name"`
@@ -47,11 +59,46 @@ type Stats struct {
 
 // Config 是用户可调的运行参数。
 type Config struct {
-	Mode    Mode   `json:"mode"`
-	Port    int    `json:"port"`
-	DNS     string `json:"dns"`
-	WaitSec int    `json:"waitSec"`
-	Serial  string `json:"serial"`
+	Mode          Mode      `json:"mode"`
+	Port          int       `json:"port"`
+	DNS           string    `json:"dns"`
+	WaitSec       int       `json:"waitSec"`
+	Serial        string    `json:"serial"`
+	RouteMode     RouteMode `json:"routeMode,omitempty"`
+	ProxyAddr     string    `json:"proxyAddr,omitempty"`
+	UDPDirect     bool      `json:"udpDirect,omitempty"`
+	AllowQUIC     bool      `json:"allowQUIC,omitempty"`
+	DirectDomains string    `json:"directDomains,omitempty"`
+	ProxyDomains  string    `json:"proxyDomains,omitempty"`
+	AutoConnect   bool      `json:"autoConnect,omitempty"`
+	Trace         bool      `json:"trace,omitempty"`
+}
+
+// RelayStatus 反映当前运行中继的实际出口与分流状态。
+type RelayStatus struct {
+	RouteMode  RouteMode `json:"routeMode"`
+	Upstream   string    `json:"upstream"`
+	UDPMode    string    `json:"udpMode"`
+	DoTEnabled bool      `json:"dotEnabled"`
+	DoTAddr    string    `json:"dotAddr,omitempty"`
+	AllowQUIC  bool      `json:"allowQUIC"`
+	Trace      bool      `json:"trace"`
+}
+
+// DiagnoseItem 是单一项链路体检的结果。
+type DiagnoseItem struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Status    string `json:"status"` // ok | warn | error
+	LatencyMs int64  `json:"latencyMs,omitempty"`
+	Detail    string `json:"detail"`
+}
+
+// DiagnoseReport 是一键网络链路诊断的完整报告。
+type DiagnoseReport struct {
+	CheckedAt time.Time      `json:"checkedAt"`
+	Upstream  string         `json:"upstream,omitempty"`
+	Items     []DiagnoseItem `json:"items"`
 }
 
 // State 是界面渲染所需的全部状态。
@@ -83,6 +130,8 @@ type State struct {
 	ADBRestarting bool `json:"adbRestarting,omitempty"`
 
 	LinkStatus LinkStatus `json:"linkStatus"`
+
+	RelayStatus *RelayStatus `json:"relayStatus,omitempty"`
 
 	Attachments AttachmentsState `json:"attachments"`
 }
@@ -150,11 +199,19 @@ type LogEntry struct {
 
 // StartRequest 是启动请求体。
 type StartRequest struct {
-	Mode    Mode   `json:"mode"`
-	Port    int    `json:"port"`
-	DNS     string `json:"dns"`
-	WaitSec int    `json:"waitSec"`
-	Serial  string `json:"serial"`
+	Mode          Mode      `json:"mode"`
+	Port          int       `json:"port"`
+	DNS           string    `json:"dns"`
+	WaitSec       int       `json:"waitSec"`
+	Serial        string    `json:"serial"`
+	RouteMode     RouteMode `json:"routeMode,omitempty"`
+	ProxyAddr     string    `json:"proxyAddr,omitempty"`
+	UDPDirect     bool      `json:"udpDirect,omitempty"`
+	AllowQUIC     bool      `json:"allowQUIC,omitempty"`
+	DirectDomains string    `json:"directDomains,omitempty"`
+	ProxyDomains  string    `json:"proxyDomains,omitempty"`
+	AutoConnect   bool      `json:"autoConnect,omitempty"`
+	Trace         bool      `json:"trace,omitempty"`
 }
 
 // StopRequest 是停止请求体。
@@ -169,11 +226,19 @@ type AutoStartRequest struct {
 
 // ConfigRequest 是配置写入请求体。
 type ConfigRequest struct {
-	Mode    Mode   `json:"mode"`
-	Port    int    `json:"port"`
-	DNS     string `json:"dns"`
-	WaitSec int    `json:"waitSec"`
-	Serial  string `json:"serial"`
+	Mode          Mode      `json:"mode"`
+	Port          int       `json:"port"`
+	DNS           string    `json:"dns"`
+	WaitSec       int       `json:"waitSec"`
+	Serial        string    `json:"serial"`
+	RouteMode     RouteMode `json:"routeMode,omitempty"`
+	ProxyAddr     string    `json:"proxyAddr,omitempty"`
+	UDPDirect     bool      `json:"udpDirect,omitempty"`
+	AllowQUIC     bool      `json:"allowQUIC,omitempty"`
+	DirectDomains string    `json:"directDomains,omitempty"`
+	ProxyDomains  string    `json:"proxyDomains,omitempty"`
+	AutoConnect   bool      `json:"autoConnect,omitempty"`
+	Trace         bool      `json:"trace,omitempty"`
 }
 
 // HotspotStartRequest 的名称与密码同时为空时，沿用系统已保存的热点设置；

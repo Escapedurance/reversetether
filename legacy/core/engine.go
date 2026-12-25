@@ -166,6 +166,7 @@ func newEngine(tunFd, mtu int, relayAddr, tunIPv4, tunIPv6 string, authKey []byt
 	e.fwd = &tuncore.Forwarder{
 		RelayAddr: relayAddr,
 		AuthKey:   authKey,
+		UseMux:    true,
 		Dialer: net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
@@ -220,6 +221,9 @@ func (e *engine) heartbeat() {
 func (e *engine) Close() {
 	e.closeOnce.Do(func() {
 		close(e.closed)
+		if e.fwd != nil {
+			e.fwd.Close()
+		}
 		e.linkEP.Attach(nil)
 		e.stack.Close()
 		e.stack.Wait()
@@ -257,26 +261,30 @@ func (e *engine) readLoop() {
 		if n < 1 {
 			continue
 		}
-		payload := make([]byte, n)
-		copy(payload, buf[:n])
-
-		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
-			Payload: buffer.MakeWithData(payload),
-		})
-		switch payload[0] >> 4 {
+		raw := buf[:n]
+		switch raw[0] >> 4 {
 		case 4:
-			if isEchoRequest(payload) {
-				pkt.DecRef()
-				go e.handleICMP(payload)
+			if isEchoRequest(raw) {
+				icmpCopy := make([]byte, n)
+				copy(icmpCopy, raw)
+				go e.handleICMP(icmpCopy)
 				continue
 			}
+			// MakeWithData 内部会直接拷贝进 gVisor 池化 chunk，省去一次额外的切片分配与整包拷贝。
+			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
+				Payload: buffer.MakeWithData(raw),
+			})
 			e.linkEP.InjectInbound(header.IPv4ProtocolNumber, pkt)
 			e.stats.RxPackets.Add(1)
+			pkt.DecRef()
 		case 6:
+			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
+				Payload: buffer.MakeWithData(raw),
+			})
 			e.linkEP.InjectInbound(header.IPv6ProtocolNumber, pkt)
 			e.stats.RxPackets.Add(1)
+			pkt.DecRef()
 		}
-		pkt.DecRef()
 	}
 }
 
@@ -350,21 +358,42 @@ func buildIPv4Packet(src, dst net.IP, payload []byte) []byte {
 }
 
 func (e *engine) writeLoop() {
+	// 复用写缓冲并通过 AsViewList 零分配拼接，避免每包 pkt.ToView() 触发堆分配与 GC 停顿。
+	writeBuf := make([]byte, 65536)
 	for {
 		pkt := e.linkEP.ReadContext(context.Background())
 		if pkt == nil {
 			e.logf("writeLoop: 网卡出队通道已关闭")
 			return
 		}
-		view := pkt.ToView()
-		err := e.writeTun(view.AsSlice())
-		view.Release()
+		out := copyPacketTo(writeBuf, pkt)
 		pkt.DecRef()
-		if err != nil {
+		if len(out) == 0 {
+			continue
+		}
+		if err := e.writeTun(out); err != nil {
 			e.logf("写 tun 失败: %v", err)
 			return
 		}
 	}
+}
+
+func copyPacketTo(dst []byte, pkt *stack.PacketBuffer) []byte {
+	vl, offset := pkt.AsViewList()
+	n := 0
+	for v := vl.Front(); v != nil; v = v.Next() {
+		s := v.AsSlice()
+		if offset > 0 {
+			if offset >= len(s) {
+				offset -= len(s)
+				continue
+			}
+			s = s[offset:]
+			offset = 0
+		}
+		n += copy(dst[n:], s)
+	}
+	return dst[:n]
 }
 
 func (e *engine) writeTun(pkt []byte) error {

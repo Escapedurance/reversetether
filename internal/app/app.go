@@ -78,11 +78,12 @@ var (
 type Manager struct {
 	hub *logs.Hub
 
-	mu       sync.Mutex
-	cfg      api.Config
-	running  bool
-	starting bool
-	lastErr  string
+	mu         sync.Mutex
+	cfg        api.Config
+	running    bool
+	starting   bool
+	manualStop bool
+	lastErr    string
 	started  time.Time
 	session  session
 	devices  []adb.Device
@@ -208,10 +209,11 @@ func New() *Manager {
 		apkChecked:      map[string]bool{},
 		attachments:     map[string]api.AttachmentsState{},
 		cfg: api.Config{
-			Mode:    api.ModeAPK,
-			Port:    DefaultTunnelPort,
-			DNS:     "",
-			WaitSec: DefaultWaitSec,
+			Mode:      api.ModeAPK,
+			Port:      DefaultTunnelPort,
+			DNS:       "",
+			WaitSec:   DefaultWaitSec,
+			RouteMode: api.RouteSmart,
 		},
 	}
 	return m
@@ -227,11 +229,15 @@ func (m *Manager) Config() api.Config {
 	return m.cfg
 }
 
-// SetConfig 更新配置。
+// SetConfig 更新配置；若会话正在运行，支持即时同步逐流 Trace 开关。
 func (m *Manager) SetConfig(cfg api.Config) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.cfg = cfg
+	sess := m.session
+	m.mu.Unlock()
+	if tr, ok := sess.(interface{ SetTrace(bool) }); ok {
+		tr.SetTrace(cfg.Trace)
+	}
 }
 
 // SetSerial 记住用户选择的设备序列号。
@@ -442,11 +448,36 @@ func (m *Manager) PollDevices() []adb.Device {
 		m.emptyPolls = 0
 		m.brokenPolls = 0
 		m.lastADBRestart = time.Time{}
+		autoConn := m.cfg.AutoConnect && !m.running && !m.starting && !m.manualStop
+		cfg := m.cfg
+		selected := m.selected
 		m.mu.Unlock()
+
+		if autoConn {
+			hasReady := false
+			for _, d := range list {
+				if d.Ready() && (cfg.Serial == "" || d.Serial == cfg.Serial) {
+					hasReady = true
+					break
+				}
+			}
+			if hasReady {
+				req := configToStartRequest(cfg)
+				if req.Serial == "" {
+					req.Serial = selected
+				}
+				m.hub.Info("检测到设备已就绪，按「插线自动连接」设置自动启动共享")
+				go func() { _ = m.Start(req) }()
+			}
+		}
 		return list
 	}
 
 	m.mu.Lock()
+	// 设备拔出后重置手动停止标记，下次重新插线可再次触发自动连接。
+	if listErr == nil && len(list) == 0 {
+		m.manualStop = false
+	}
 	if m.running {
 		m.mu.Unlock()
 		return list
@@ -737,12 +768,24 @@ func normalizeStartRequest(req api.StartRequest) api.Config {
 	if mode == "" {
 		mode = api.ModeAPK
 	}
+	rm := req.RouteMode
+	if rm != api.RouteProxy && rm != api.RouteDirect {
+		rm = api.RouteSmart
+	}
 	cfg := api.Config{
-		Mode:    mode,
-		Port:    req.Port,
-		DNS:     req.DNS,
-		WaitSec: req.WaitSec,
-		Serial:  req.Serial,
+		Mode:          mode,
+		Port:          req.Port,
+		DNS:           req.DNS,
+		WaitSec:       req.WaitSec,
+		Serial:        req.Serial,
+		RouteMode:     rm,
+		ProxyAddr:     req.ProxyAddr,
+		UDPDirect:     req.UDPDirect,
+		AllowQUIC:     req.AllowQUIC,
+		DirectDomains: req.DirectDomains,
+		ProxyDomains:  req.ProxyDomains,
+		AutoConnect:   req.AutoConnect,
+		Trace:         req.Trace,
 	}
 	if cfg.Port <= 0 {
 		cfg.Port = DefaultTunnelPort
@@ -751,6 +794,24 @@ func normalizeStartRequest(req api.StartRequest) api.Config {
 		cfg.WaitSec = 0
 	}
 	return cfg
+}
+
+func configToStartRequest(cfg api.Config) api.StartRequest {
+	return api.StartRequest{
+		Mode:          cfg.Mode,
+		Port:          cfg.Port,
+		DNS:           cfg.DNS,
+		WaitSec:       cfg.WaitSec,
+		Serial:        cfg.Serial,
+		RouteMode:     cfg.RouteMode,
+		ProxyAddr:     cfg.ProxyAddr,
+		UDPDirect:     cfg.UDPDirect,
+		AllowQUIC:     cfg.AllowQUIC,
+		DirectDomains: cfg.DirectDomains,
+		ProxyDomains:  cfg.ProxyDomains,
+		AutoConnect:   cfg.AutoConnect,
+		Trace:         cfg.Trace,
+	}
 }
 
 // Start 按指定模式启动共享。
@@ -799,6 +860,7 @@ func (m *Manager) Start(req api.StartRequest) error {
 	m.mu.Lock()
 	m.cfg = cfg
 	m.running = true
+	m.manualStop = false
 	m.lastErr = ""
 	m.started = time.Now()
 	m.session = sess
@@ -819,6 +881,7 @@ func (m *Manager) Stop() error {
 	sess := m.session
 	m.session = nil
 	m.running = false
+	m.manualStop = true
 	m.mu.Unlock()
 
 	if sess == nil {
@@ -981,6 +1044,9 @@ func (m *Manager) State() api.State {
 		state.Stats = stats
 		state.UptimeSecs = sess.Uptime()
 		state.LinkStatus = sess.LinkStatus()
+		if rs, ok := sess.(interface{ RelayStatus() *api.RelayStatus }); ok {
+			state.RelayStatus = rs.RelayStatus()
+		}
 	}
 	_ = started
 

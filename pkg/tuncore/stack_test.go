@@ -8,9 +8,51 @@ import (
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 
 	"github.com/Escapedurance/reversetether/internal/loopback"
 )
+
+func TestBuildStackTCPTuning(t *testing.T) {
+	s, ep, err := BuildStack(StackConfig{
+		MTU:             DefaultMTU,
+		TunIPv4:         "10.66.0.1/24",
+		UseInternalAddr: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildStack 失败: %v", err)
+	}
+	defer func() {
+		ep.Attach(nil)
+		s.Close()
+		s.Wait()
+	}()
+
+	var sack tcpip.TCPSACKEnabled
+	if err := s.TransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil || !bool(sack) {
+		t.Fatalf("SACK 未启用: val=%v err=%v", sack, err)
+	}
+	var moderate tcpip.TCPModerateReceiveBufferOption
+	if err := s.TransportProtocolOption(tcp.ProtocolNumber, &moderate); err != nil || !bool(moderate) {
+		t.Fatalf("接收缓冲自动调优未启用: val=%v err=%v", moderate, err)
+	}
+	var cc tcpip.CongestionControlOption
+	if err := s.TransportProtocolOption(tcp.ProtocolNumber, &cc); err != nil || string(cc) != "cubic" {
+		t.Fatalf("拥塞控制 = %q (err=%v)，期望 cubic", cc, err)
+	}
+	var recovery tcpip.TCPRecovery
+	if err := s.TransportProtocolOption(tcp.ProtocolNumber, &recovery); err != nil || recovery != 0 {
+		t.Fatalf("TCPRecovery = %v (err=%v)，期望 0（关闭 RACK）", recovery, err)
+	}
+	var delay tcpip.TCPDelayEnabled
+	if err := s.TransportProtocolOption(tcp.ProtocolNumber, &delay); err != nil || bool(delay) {
+		t.Fatalf("TCPDelayEnabled = %v (err=%v)，期望 false", delay, err)
+	}
+	var rcvBuf tcpip.TCPReceiveBufferSizeRangeOption
+	if err := s.TransportProtocolOption(tcp.ProtocolNumber, &rcvBuf); err != nil || rcvBuf.Default < 2<<20 {
+		t.Fatalf("默认接收缓冲 = %+v (err=%v)，期望 >= 2MiB", rcvBuf, err)
+	}
+}
 
 func TestParseCIDR(t *testing.T) {
 	cases := []struct {

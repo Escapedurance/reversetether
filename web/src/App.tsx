@@ -11,6 +11,19 @@ import { formatDuration } from './format';
 import type { Config } from './types';
 
 type Tab = 'overview' | 'hotspot' | 'logs' | 'settings';
+type ThemeMode = 'dark' | 'light';
+
+const THEME_STORAGE_KEY = 'rvt-theme';
+
+function loadInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dark';
+}
 
 const DEFAULT_CONFIG: Config = {
   mode: 'apk',
@@ -18,6 +31,14 @@ const DEFAULT_CONFIG: Config = {
   dns: '',
   waitSec: 30,
   serial: '',
+  routeMode: 'smart',
+  proxyAddr: '',
+  udpDirect: false,
+  allowQUIC: false,
+  directDomains: '',
+  proxyDomains: '',
+  autoConnect: false,
+  trace: false,
 };
 
 export default function App() {
@@ -27,6 +48,25 @@ export default function App() {
 
   const [tab, setTab] = useState<Tab>('overview');
   const [serial, setSerial] = useState('');
+  const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+    const syncTitleBar = (window as Window & { rvtSetTitleBarTheme?: (mode: string) => void })
+      .rvtSetTitleBarTheme;
+    if (typeof syncTitleBar === 'function') {
+      try {
+        syncTitleBar(theme);
+      } catch {
+        // ignore
+      }
+    }
+  }, [theme]);
 
   useEffect(() => {
     if (!state) return;
@@ -68,6 +108,14 @@ export default function App() {
       dns: config.dns,
       waitSec: config.waitSec,
       serial: config.serial,
+      routeMode: config.routeMode ?? 'smart',
+      proxyAddr: config.proxyAddr ?? '',
+      udpDirect: Boolean(config.udpDirect),
+      allowQUIC: Boolean(config.allowQUIC),
+      directDomains: config.directDomains ?? '',
+      proxyDomains: config.proxyDomains ?? '',
+      autoConnect: Boolean(config.autoConnect),
+      trace: Boolean(config.trace),
     });
   }, [backend, config, state?.running]);
 
@@ -93,9 +141,24 @@ export default function App() {
         dns: next.dns,
         waitSec: next.waitSec,
         serial: next.serial,
+        routeMode: next.routeMode ?? 'smart',
+        proxyAddr: next.proxyAddr ?? '',
+        udpDirect: Boolean(next.udpDirect),
+        allowQUIC: Boolean(next.allowQUIC),
+        directDomains: next.directDomains ?? '',
+        proxyDomains: next.proxyDomains ?? '',
+        autoConnect: Boolean(next.autoConnect),
+        trace: Boolean(next.trace),
       });
     },
     [backend],
+  );
+
+  const handleToggleTrace = useCallback(
+    (enabled: boolean) => {
+      handleSave({ ...config, trace: enabled });
+    },
+    [config, handleSave],
   );
 
   const modeInfos = state?.available ?? [];
@@ -136,8 +199,8 @@ export default function App() {
             </span>
             <div>
               <h1 className="brand-title">反向网络共享</h1>
-              <div className="brand-sub">
-                <span className={`dot-live ${backend.stream}`} />
+              <div className="brand-sub" aria-live="polite">
+                <span className={`dot-live ${backend.stream}`} aria-hidden="true" />
                 <span>{streamText}</span>
               </div>
             </div>
@@ -147,10 +210,11 @@ export default function App() {
             <button
               type="button"
               className={`nav-item${tab === 'overview' ? ' active' : ''}`}
+              aria-current={tab === 'overview' ? 'page' : undefined}
               onClick={() => setTab('overview')}
             >
               <span className="nav-left">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <rect x="3" y="3" width="7" height="7" rx="1.5" />
                   <rect x="14" y="3" width="7" height="7" rx="1.5" />
                   <rect x="3" y="14" width="7" height="7" rx="1.5" />
@@ -164,10 +228,11 @@ export default function App() {
             <button
               type="button"
               className={`nav-item${tab === 'hotspot' ? ' active' : ''}`}
+              aria-current={tab === 'hotspot' ? 'page' : undefined}
               onClick={() => setTab('hotspot')}
             >
               <span className="nav-left">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M5 12.55a11 11 0 0 1 14.08 0" />
                   <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
                   <circle cx="12" cy="19.5" r="1" fill="currentColor" />
@@ -180,10 +245,11 @@ export default function App() {
             <button
               type="button"
               className={`nav-item${tab === 'logs' ? ' active' : ''}`}
+              aria-current={tab === 'logs' ? 'page' : undefined}
               onClick={() => setTab('logs')}
             >
               <span className="nav-left">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M4 6h16M4 12h16M4 18h10" />
                 </svg>
                 <span>实时日志</span>
@@ -196,10 +262,11 @@ export default function App() {
             <button
               type="button"
               className={`nav-item${tab === 'settings' ? ' active' : ''}`}
+              aria-current={tab === 'settings' ? 'page' : undefined}
               onClick={() => setTab('settings')}
             >
               <span className="nav-left">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="12" cy="12" r="3" />
                   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
                 </svg>
@@ -228,9 +295,28 @@ export default function App() {
               </div>
             )}
           </div>
-          <div className="sidebar-ver">
-            <span>App 全隧道</span>
-            <span>{state?.version ? `v${state.version}` : ''}</span>
+          <div className="sidebar-tools">
+            <button
+              type="button"
+              className="theme-toggle"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              title={theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'}
+            >
+              {theme === 'dark' ? (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+                </svg>
+              )}
+              <span>{theme === 'dark' ? '浅色模式' : '深色模式'}</span>
+            </button>
+            <div className="sidebar-ver">
+              <span>{state?.version ? `v${state.version}` : ''}</span>
+            </div>
           </div>
         </div>
       </aside>
@@ -279,7 +365,7 @@ export default function App() {
           <>
             <section className={`hero${running ? ' hero-connected' : ''}`}>
               <div className="hero-left">
-                <div className={`hero-orb ${backend.busy ? 'busy' : running ? 'on' : ''}`}>
+                <div className={`hero-orb ${backend.busy ? 'busy' : running ? 'on' : ''}`} aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M12 2v10" />
                     <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
@@ -290,9 +376,13 @@ export default function App() {
                     <h2 className="hero-heading">
                       {backend.busy ? '正在切换状态…' : running ? '网络共享已开启' : '网络共享未开启'}
                     </h2>
-                    <span className={`tag ${running ? 'tag-ok' : 'tag-muted'}`}>
-                      App 模式 · 免 Root
-                    </span>
+                    <div className="hero-badges">
+                      <span className={`tag ${running ? 'tag-ok' : 'tag-muted'}`}>
+                        App 模式 · 免 Root
+                      </span>
+                      <span className="tag tag-muted mono">RVTM 双通道</span>
+                      <span className="tag tag-muted mono">MTU 9000</span>
+                    </div>
                   </div>
                   <p className="hero-desc">{heroDesc}</p>
                 </div>
@@ -308,6 +398,9 @@ export default function App() {
                 >
                   {backend.busy ? '处理中…' : running ? '断开共享' : '连接共享'}
                 </button>
+                <span className="hero-shortcut" aria-hidden="true">
+                  <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+                </span>
               </div>
             </section>
 
@@ -335,6 +428,8 @@ export default function App() {
                 samples={samples}
                 uptimeSecs={state?.uptimeSecs ?? 0}
                 running={running}
+                relayStatus={state?.relayStatus}
+                onDiagnose={backend.doDiagnose}
               />
             </div>
           </>
@@ -342,7 +437,14 @@ export default function App() {
 
         {tab === 'hotspot' && <HotspotCard hotspot={hotspot} />}
 
-        {tab === 'logs' && <LogPanel logs={backend.logs} />}
+        {tab === 'logs' && (
+          <LogPanel
+            logs={backend.logs}
+            onClear={() => void backend.doClearLogs()}
+            trace={Boolean(config.trace)}
+            onToggleTrace={handleToggleTrace}
+          />
+        )}
 
         {tab === 'settings' && (
           <SettingsPanel

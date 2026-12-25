@@ -323,20 +323,173 @@ func (c *socksUDPConn) SetWriteDeadline(t time.Time) error {
 	return c.udp.SetWriteDeadline(t)
 }
 
+// udpProbeTTL 是上游 SOCKS5 UDP 连通性探测结果的缓存时长。
+const (
+	udpProbeTTL     = 60 * time.Second
+	udpProbeTimeout = 1500 * time.Millisecond
+	domesticIPTTL   = 10 * time.Minute
+)
+
+// udpProbeDNSQuery 是一个最小化 DNS 查询（A 记录 example.com），用于验证上游
+// SOCKS5 UDP 代理不仅接受 UDP ASSOCIATE 握手，而且真的能收到回包（非黑洞）。
+var udpProbeDNSQuery = []byte{
+	0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0x03, 'c', 'o', 'm', 0x00,
+	0x00, 0x01, 0x00, 0x01,
+}
+
+func (s *Server) recordDomesticIPs(resp []byte) {
+	if len(resp) < 12 {
+		return
+	}
+	an := int(binary.BigEndian.Uint16(resp[6:8]))
+	if an <= 0 {
+		return
+	}
+	p := skipQuestion(resp)
+	exp := time.Now().Add(domesticIPTTL)
+	var ips [][4]byte
+	for i := 0; i < an && p < len(resp); i++ {
+		p = skipName(resp, p)
+		if p+10 > len(resp) {
+			break
+		}
+		typ := binary.BigEndian.Uint16(resp[p : p+2])
+		rdlen := int(binary.BigEndian.Uint16(resp[p+8 : p+10]))
+		p += 10
+		if p+rdlen > len(resp) {
+			break
+		}
+		if typ == 1 && rdlen == 4 {
+			var k [4]byte
+			copy(k[:], resp[p:p+4])
+			ips = append(ips, k)
+		}
+		p += rdlen
+	}
+	if len(ips) == 0 {
+		return
+	}
+	s.domesticIPMu.Lock()
+	if s.domesticIPs == nil {
+		s.domesticIPs = make(map[[4]byte]time.Time)
+	}
+	if len(s.domesticIPs) > 4096 {
+		now := time.Now()
+		for k, t := range s.domesticIPs {
+			if now.After(t) {
+				delete(s.domesticIPs, k)
+			}
+		}
+	}
+	for _, k := range ips {
+		s.domesticIPs[k] = exp
+	}
+	s.domesticIPMu.Unlock()
+}
+
+func (s *Server) isDomesticIP(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	var k [4]byte
+	copy(k[:], v4)
+	s.domesticIPMu.RLock()
+	exp, ok := s.domesticIPs[k]
+	s.domesticIPMu.RUnlock()
+	return ok && time.Now().Before(exp)
+}
+
+func isLocalOrPrivateIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+// isUpstreamUDPWorking 检查上游 SOCKS5 代理是否真正能转发 UDP 并收到回包。
+//
+// 很多本地代理（如部分 Clash / Bettbox 节点）会接受 SOCKS5 UDP ASSOCIATE（返回 rep=0），
+// 但随后静默丢弃所有 UDP 数据报。如果不做实测，游戏 KCP/UDP、语音等流量会全部掉进黑洞。
+func (s *Server) isUpstreamUDPWorking(up string) bool {
+	s.udpProbeMu.Lock()
+	defer s.udpProbeMu.Unlock()
+
+	if s.udpProbeUpstream == up && time.Since(s.udpProbeAt) < udpProbeTTL {
+		return s.udpProbeOK
+	}
+
+	ok, err := ProbeSOCKS5UDP(up, udpProbeTimeout)
+	s.udpProbeUpstream = up
+	s.udpProbeOK = ok
+	s.udpProbeAt = time.Now()
+	if !ok && err != nil {
+		s.warnUDPUpstream(err, up)
+	}
+	return ok
+}
+
+// ProbeSOCKS5UDP 实测上游 SOCKS5 代理是否真正可转发 UDP 并收到回包（非黑洞）。
+func ProbeSOCKS5UDP(upstream string, timeout time.Duration) (bool, error) {
+	conn, err := dialUDPSOCKS5(upstream, "1.1.1.1:53", timeout)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	if _, err := conn.Write(udpProbeDNSQuery); err != nil {
+		return false, fmt.Errorf("UDP 探测发送失败: %w", err)
+	}
+	var buf [512]byte
+	n, err := conn.Read(buf[:])
+	if err != nil || n == 0 {
+		return false, fmt.Errorf("接受了 UDP 关联但丢弃数据报（无回包）")
+	}
+	return true, nil
+}
+
+// UDPMode 返回当前 UDP 出口策略描述，供前端状态胶囊展示。
+func (s *Server) UDPMode() string {
+	up := s.Upstream()
+	if s.udpDirect || up == "" || s.routeMode == "direct" {
+		return "direct"
+	}
+	s.udpProbeMu.Lock()
+	probed := s.udpProbeUpstream == up && !s.udpProbeAt.IsZero()
+	ok := s.udpProbeOK
+	s.udpProbeMu.Unlock()
+	if probed && !ok {
+		return "blackhole-direct"
+	}
+	return "proxy"
+}
+
 // dialUDP 为一条 UDP 流建立出口连接。
 //
-// 配置了上游代理时优先走 SOCKS5 UDP 转发，让 QUIC/语音/游戏这类流量和 TCP
-// 一样经代理出去；代理不支持 UDP（或关联失败）才退回直连。返回的第二个值
-// 只用于 trace 日志。
+// 1. 局域网/组播地址与国内白名单域名解析出的 IP 直接走本机直连，避免国内游戏/语音绕境外。
+// 2. 配置了上游代理时先探测其是否真正支持 UDP 转发（防静默黑洞）；可用时走 SOCKS5 UDP，
+//    不可用或关联失败时退回直连。
 //
-// RVT_UDP_DIRECT=1 可强制恢复旧行为（全部直连），用于对比排查。
+// RVT_UDP_DIRECT=1 可强制全部直连，用于对比排查。
 func (s *Server) dialUDP(target string) (net.Conn, string) {
-	if up := s.Upstream(); up != "" && !s.udpDirect {
-		conn, err := dialUDPSOCKS5(up, target, udpAssociateTimeout)
-		if err == nil {
-			return conn, "代理(" + up + ")"
+	host, _, err := net.SplitHostPort(target)
+	var ip net.IP
+	if err == nil {
+		ip = net.ParseIP(strings.Trim(host, "[]"))
+	}
+	directOnly := isLocalOrPrivateIP(ip) || (ip != nil && s.isDomesticIP(ip))
+
+	if up := s.Upstream(); up != "" && !s.udpDirect && !directOnly {
+		if s.isUpstreamUDPWorking(up) {
+			conn, err := dialUDPSOCKS5(up, target, udpAssociateTimeout)
+			if err == nil {
+				return conn, "代理(" + up + ")"
+			}
+			s.warnUDPUpstream(err, up)
 		}
-		s.warnUDPUpstream(err, up)
 	}
 	conn, err := net.Dial("udp", target)
 	if err != nil {

@@ -13,11 +13,18 @@ const (
 	plainAnswerWait = 3 * time.Second
 	// 经境外代理的 DoT 查询常态 1-4 秒，留足 10 秒避免把慢响应误判为解析失败。
 	dotAnswerWait = 10 * time.Second
+	// dotIdleTimeout 是 DoT 池化连接的最大空闲时间，超过则主动丢弃，避免命中已被对端关闭的半死连接。
+	dotIdleTimeout = 45 * time.Second
 
 	dnsTypeAAAA  = 28
 	dnsTypeSVCB  = 64
 	dnsTypeHTTPS = 65
 )
+
+type pooledDoTConn struct {
+	conn     net.Conn
+	lastUsed time.Time
+}
 
 // 启用 DoT 时非国内白名单域名优先走 DoT，避免国内明文 DNS 返回污染公网 IP 导致 QUIC 超时。
 func shouldPreferDoT(dotOn bool, name string, hasName bool) bool {
@@ -25,22 +32,42 @@ func shouldPreferDoT(dotOn bool, name string, hasName bool) bool {
 }
 
 func (s *Server) resolveDNS(query []byte) []byte {
-	name, qt, hasName := qname(query)
-	if s.trace && hasName {
-		s.logf("[trace] DNS %s type=%d", name, qt)
-	}
-	// 手机 tun 无 IPv6 出路；禁用 QUIC 时一并屏蔽 HTTPS(65)/SVCB(64)，避免下发 h3 与 ipv6hint。
-	if shouldReturnNoData(query, s.allowQUIC) {
-		return dnsNoData(query)
-	}
-	if resp := s.dnsCache.get(query); resp != nil {
-		return resp
-	}
-
+	// 单次解析问题段并同时生成缓存键，避免同一查询重复解析 3~4 次。
 	var keyBuf [272]byte
-	keyBytes, ok := dnsCacheKey(query, keyBuf[:0])
-	if !ok {
-		return s.resolveDNSUncached(query, name, qt, hasName)
+	keyBytes, hasKey := dnsCacheKey(query, keyBuf[:0])
+	var name string
+	var qt uint16
+	hasName := false
+	if hasKey {
+		// keyBytes 格式为 "<lower-domain>/<qtype>"
+		if slash := lastIndexByte(keyBytes, '/'); slash >= 0 {
+			for i := slash + 1; i < len(keyBytes); i++ {
+				qt = qt*10 + uint16(keyBytes[i]-'0')
+			}
+			// 手机 tun 无 IPv6 出路；禁用 QUIC 时一并屏蔽 HTTPS(65)/SVCB(64)，避免下发 h3 与 ipv6hint。
+			if len(query) >= 12 && binary.BigEndian.Uint16(query[4:6]) == 1 && shouldBlockQType(qt, s.allowQUIC) {
+				if s.trace.Load() {
+					s.logf("[trace] DNS %s type=%d", string(keyBytes[:slash]), qt)
+				}
+				return dnsNoData(query)
+			}
+			if resp := s.dnsCache.getByKeyBytes(query, keyBytes); resp != nil {
+				if s.trace.Load() {
+					s.logf("[trace] DNS %s type=%d", string(keyBytes[:slash]), qt)
+				}
+				return resp
+			}
+			name = string(keyBytes[:slash])
+			hasName = true
+			if s.trace.Load() {
+				s.logf("[trace] DNS %s type=%d", name, qt)
+			}
+		}
+	} else {
+		if shouldReturnNoData(query, s.allowQUIC) {
+			return dnsNoData(query)
+		}
+		return s.resolveDNSUncached(query, "", 0, false)
 	}
 
 	key := string(keyBytes)
@@ -65,6 +92,22 @@ func (s *Server) resolveDNS(query []byte) []byte {
 	delete(s.dnsInFlight, key)
 	s.dnsFlightMu.Unlock()
 	return resp
+}
+
+func lastIndexByte(b []byte, c byte) int {
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] == c {
+			return i
+		}
+	}
+	return -1
+}
+
+func shouldBlockQType(qt uint16, allowQUIC bool) bool {
+	if qt == dnsTypeAAAA {
+		return true
+	}
+	return !allowQUIC && (qt == dnsTypeSVCB || qt == dnsTypeHTTPS)
 }
 
 type dnsQueryResult struct {
@@ -120,7 +163,8 @@ func (s *Server) queryPlainWithTimeout(query []byte) ([]byte, error) {
 
 func (s *Server) resolveDNSUncached(query []byte, name string, qt uint16, hasName bool) []byte {
 	dotOn := s.dotEnabled()
-	if shouldPreferDoT(dotOn, name, hasName) {
+	preferDoT := dotOn && (!hasName || s.shouldProxyHost(name))
+	if preferDoT {
 		if resp, err := s.queryDoTWithTimeout(query); err == nil {
 			s.dnsCache.put(query, resp)
 			return matchID(query, resp)
@@ -136,10 +180,13 @@ func (s *Server) resolveDNSUncached(query []byte, name string, qt uint16, hasNam
 		return dnsError(query, 2)
 	}
 
-	// 国内白名单域名或未启用 DoT：先查明文，仅在失败/可疑时按需回退 DoT。
+	// 国内白名单/直连域名或未启用 DoT：先查明文，仅在失败/可疑时按需回退 DoT。
 	resp, plainErr := s.queryPlainWithTimeout(query)
 	if plainErr == nil {
 		s.dnsCache.put(query, resp)
+		if hasName && !s.shouldProxyHost(name) {
+			s.recordDomesticIPs(resp)
+		}
 		return matchID(query, resp)
 	}
 	if s.verbose && hasName {
@@ -149,6 +196,9 @@ func (s *Server) resolveDNSUncached(query []byte, name string, qt uint16, hasNam
 	if dotOn {
 		if dotResp, err := s.queryDoTWithTimeout(query); err == nil {
 			s.dnsCache.put(query, dotResp)
+			if hasName && !s.shouldProxyHost(name) {
+				s.recordDomesticIPs(dotResp)
+			}
 			return matchID(query, dotResp)
 		} else if s.verbose {
 			s.logf("DoT 查询失败: %v", err)
@@ -182,19 +232,29 @@ func (s *Server) dotQuery(query []byte) ([]byte, error) {
 }
 
 func (s *Server) acquireDoT() (net.Conn, bool, error) {
-	select {
-	case c := <-s.dotPool:
-		return c, true, nil
-	default:
+	now := time.Now()
+	for {
+		select {
+		case pc := <-s.dotPool:
+			if pc.conn == nil {
+				continue
+			}
+			if now.Sub(pc.lastUsed) > dotIdleTimeout {
+				_ = pc.conn.Close()
+				continue
+			}
+			return pc.conn, true, nil
+		default:
+			c, err := s.dialDoT()
+			return c, false, err
+		}
 	}
-	c, err := s.dialDoT()
-	return c, false, err
 }
 
 func (s *Server) releaseDoT(c net.Conn) {
 	_ = c.SetDeadline(time.Time{})
 	select {
-	case s.dotPool <- c:
+	case s.dotPool <- pooledDoTConn{conn: c, lastUsed: time.Now()}:
 	default:
 		c.Close()
 	}
@@ -203,9 +263,9 @@ func (s *Server) releaseDoT(c net.Conn) {
 func (s *Server) drainDoTPool() {
 	for {
 		select {
-		case c := <-s.dotPool:
-			if c != nil {
-				_ = c.Close()
+		case pc := <-s.dotPool:
+			if pc.conn != nil {
+				_ = pc.conn.Close()
 			}
 		default:
 			return

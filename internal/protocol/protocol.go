@@ -92,16 +92,27 @@ func NewHeader(proto uint8, ip net.IP, port uint16) Header {
 	return h
 }
 
+// MaxHeaderLen 是握手编码后的最大字节长度（IPv6：7 + 16 + 2 = 25 字节）。
+const MaxHeaderLen = headerFixedLen + 16 + 2
+
+// EncodeTo 将握手序列化到调用方提供的缓冲中（至少需要 MaxHeaderLen 字节），返回写入长度。
+// 用于热路径栈上编码，避免堆分配。
+func (h *Header) EncodeTo(dst []byte) int {
+	alen := h.AddrLen()
+	n := headerFixedLen + alen + 2
+	copy(dst[0:4], Magic)
+	dst[4] = Version
+	dst[5] = h.Proto
+	dst[6] = h.AddrType
+	copy(dst[7:7+alen], h.Addr[:alen])
+	binary.BigEndian.PutUint16(dst[7+alen:n], h.Port)
+	return n
+}
+
 // Encode 序列化握手：IPv4 为 13 字节，IPv6 为 25 字节。
 func (h *Header) Encode() []byte {
-	alen := h.AddrLen()
-	b := make([]byte, headerFixedLen+alen+2)
-	copy(b[0:4], Magic)
-	b[4] = Version
-	b[5] = h.Proto
-	b[6] = h.AddrType
-	copy(b[7:7+alen], h.Addr[:alen])
-	binary.BigEndian.PutUint16(b[7+alen:], h.Port)
+	b := make([]byte, headerFixedLen+h.AddrLen()+2)
+	h.EncodeTo(b)
 	return b
 }
 
