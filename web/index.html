@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
     <title>反向网络共享</title>
     <script>
@@ -34,7 +34,14 @@
         height: 100%;
       }
       .boot {
-        height: 100vh;
+        min-height: 100vh;
+        min-height: 100dvh;
+        box-sizing: border-box;
+        padding:
+          calc(24px + env(safe-area-inset-top))
+          calc(24px + env(safe-area-inset-right))
+          calc(24px + env(safe-area-inset-bottom))
+          calc(24px + env(safe-area-inset-left));
         display: flex;
         flex-direction: column;
         align-items: center;

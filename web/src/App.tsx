@@ -1,14 +1,24 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useBackend } from './hooks/useBackend';
 import { useHotspot } from './hooks/useHotspot';
 import { useRateHistory } from './hooks/useRateHistory';
 import { DeviceCard } from './components/DeviceCard';
-import { HotspotCard } from './components/HotspotCard';
+import { HotspotMiniCard } from './components/hotspot/HotspotMiniCard';
 import { StatsPanel } from './components/StatsPanel';
-import { LogPanel } from './components/LogPanel';
-import { SettingsPanel } from './components/SettingsPanel';
 import { formatDuration } from './format';
-import type { Config } from './types';
+import type { Config, DeviceInfo } from './types';
+
+const HotspotCard = lazy(() =>
+  import('./components/HotspotCard').then((m) => ({ default: m.HotspotCard })),
+);
+const LogPanel = lazy(() =>
+  import('./components/LogPanel').then((m) => ({ default: m.LogPanel })),
+);
+const SettingsPanel = lazy(() =>
+  import('./components/SettingsPanel').then((m) => ({ default: m.SettingsPanel })),
+);
+
+const EMPTY_DEVICES: DeviceInfo[] = [];
 
 type Tab = 'overview' | 'hotspot' | 'logs' | 'settings';
 type ThemeMode = 'dark' | 'light';
@@ -42,13 +52,13 @@ const DEFAULT_CONFIG: Config = {
 };
 
 export default function App() {
-  const backend = useBackend();
-  const hotspot = useHotspot();
-  const { state } = backend;
-
   const [tab, setTab] = useState<Tab>('overview');
   const [serial, setSerial] = useState('');
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
+
+  const backend = useBackend();
+  const hotspot = useHotspot(tab === 'overview' || tab === 'hotspot');
+  const { state } = backend;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -84,17 +94,19 @@ export default function App() {
     return { ...base, mode: 'apk', serial };
   }, [state, serial]);
 
+  const devices = state?.devices ?? EMPTY_DEVICES;
+
   const device = useMemo(() => {
     if (!state) return null;
-    const list = state.devices ?? [];
     if (serial) {
-      const found = list.find((d) => d.serial === serial);
+      const found = devices.find((d) => d.serial === serial);
       if (found) return found;
     }
-    return state.device ?? list[0] ?? null;
-  }, [state, serial]);
+    return state.device ?? devices[0] ?? null;
+  }, [state, devices, serial]);
 
-  const samples = useRateHistory(state?.stats);
+  const running = state?.running ?? false;
+  const samples = useRateHistory(state?.stats, running);
 
   const handleToggle = useCallback(() => {
     if (backend.busy) return;
@@ -133,9 +145,9 @@ export default function App() {
   }, [handleToggle]);
 
   const handleSave = useCallback(
-    (next: Config) => {
+    async (next: Config): Promise<boolean> => {
       setSerial(next.serial);
-      void backend.doSaveConfig({
+      return backend.doSaveConfig({
         mode: 'apk',
         port: next.port,
         dns: next.dns,
@@ -156,16 +168,35 @@ export default function App() {
 
   const handleToggleTrace = useCallback(
     (enabled: boolean) => {
-      handleSave({ ...config, trace: enabled });
+      void handleSave({ ...config, trace: enabled });
     },
     [config, handleSave],
   );
+
+  const handleOpenHotspot = useCallback(() => setTab('hotspot'), []);
+  const handleClearLogs = useCallback(() => {
+    void backend.doClearLogs();
+  }, [backend]);
+  const handleToggleAutoStart = useCallback(
+    (enabled: boolean) => {
+      void backend.doSetAutoStart(enabled);
+    },
+    [backend],
+  );
+  const handleHotspotQuickToggle = useCallback(() => {
+    const supported = hotspot.status?.supported ?? true;
+    if (hotspot.busy || !supported) return;
+    if (hotspot.status?.running) {
+      void hotspot.stop();
+      return;
+    }
+    void hotspot.start({});
+  }, [hotspot]);
 
   const modeInfos = state?.available ?? [];
   const apkInfo = modeInfos.find((m) => m.id === 'apk');
   const apkDisabled = !apkInfo || !apkInfo.available;
 
-  const running = state?.running ?? false;
   const link = running ? state?.linkStatus : undefined;
   const errorLogCount = useMemo(
     () => backend.logs.reduce((n, e) => (e.level === 'error' ? n + 1 : n), 0),
@@ -178,11 +209,14 @@ export default function App() {
         ? '重连中…'
         : '连接中…';
 
-  const heroDesc = running
-    ? link?.message || `正在通过 App 全隧道转发手机流量 · 已运行 ${formatDuration(state?.uptimeSecs ?? 0)}`
-    : device?.ready
-      ? `已检测到 ${device.model || device.serial}，免 Root 全量接管，随时可一键开启共享`
-      : apkInfo?.unavailable || '请用 USB 数据线连接手机并开启「USB 调试」';
+  const loadingState = state === null;
+  const heroDesc = loadingState
+    ? '正在连接本地服务并同步设备状态…'
+    : running
+      ? link?.message || `正在通过 App 全隧道转发手机流量 · 已运行 ${formatDuration(state?.uptimeSecs ?? 0)}`
+      : device?.ready
+        ? `已检测到 ${device.model || device.serial}，免 Root 全量接管，随时可一键开启共享`
+        : apkInfo?.unavailable || '请用 USB 数据线连接手机并开启「USB 调试」';
 
   return (
     <div className="shell">
@@ -406,11 +440,12 @@ export default function App() {
               <div className="bento-col">
                 <DeviceCard
                   device={device}
-                  devices={state?.devices ?? []}
+                  devices={devices}
                   selectedSerial={serial}
                   onSelectSerial={setSerial}
                   onRefresh={backend.refreshDevices}
                   attachments={state?.attachments}
+                  loading={loadingState}
                   running={running}
                   busy={backend.busy}
                   onCheckAttachments={backend.doCheckAttachments}
@@ -418,7 +453,17 @@ export default function App() {
                   adbError={backend.adbError}
                   adbRestarting={backend.adbRestarting}
                 />
-                <HotspotCard hotspot={hotspot} compact onOpenFull={() => setTab('hotspot')} />
+                <HotspotMiniCard
+                  status={hotspot.status}
+                  running={hotspot.status?.running ?? false}
+                  supported={hotspot.status?.supported ?? true}
+                  busy={hotspot.busy}
+                  clients={hotspot.status?.clients ?? 0}
+                  maxClients={hotspot.status?.maxClients ?? 8}
+                  shownError={hotspot.error || hotspot.status?.error || ''}
+                  onToggle={handleHotspotQuickToggle}
+                  onOpenFull={handleOpenHotspot}
+                />
               </div>
 
               <StatsPanel
@@ -433,27 +478,35 @@ export default function App() {
           </>
         )}
 
-        {tab === 'hotspot' && <HotspotCard hotspot={hotspot} />}
+        {tab === 'hotspot' && (
+          <Suspense fallback={<div className="card tab-loading" role="status">正在加载无线中枢…</div>}>
+            <HotspotCard hotspot={hotspot} />
+          </Suspense>
+        )}
 
         {tab === 'logs' && (
-          <LogPanel
-            logs={backend.logs}
-            onClear={() => void backend.doClearLogs()}
-            trace={Boolean(config.trace)}
-            onToggleTrace={handleToggleTrace}
-          />
+          <Suspense fallback={<div className="card tab-loading" role="status">正在加载实时日志…</div>}>
+            <LogPanel
+              logs={backend.logs}
+              onClear={handleClearLogs}
+              trace={Boolean(config.trace)}
+              onToggleTrace={handleToggleTrace}
+            />
+          </Suspense>
         )}
 
         {tab === 'settings' && (
-          <SettingsPanel
-            config={config}
-            devices={state?.devices ?? []}
-            busy={backend.busy}
-            autoStart={state?.autoStart ?? false}
-            autoStartStale={state?.autoStartStale ?? false}
-            onSave={handleSave}
-            onToggleAutoStart={(enabled) => void backend.doSetAutoStart(enabled)}
-          />
+          <Suspense fallback={<div className="card tab-loading" role="status">正在加载偏好设置…</div>}>
+            <SettingsPanel
+              config={config}
+              devices={devices}
+              busy={backend.busy}
+              autoStart={state?.autoStart ?? false}
+              autoStartStale={state?.autoStartStale ?? false}
+              onSave={handleSave}
+              onToggleAutoStart={handleToggleAutoStart}
+            />
+          </Suspense>
         )}
       </main>
     </div>

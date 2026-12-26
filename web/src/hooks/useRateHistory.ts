@@ -19,7 +19,7 @@ const MIN_INTERVAL_MS = 1_000;
  * 2) 1s 定时器兜底（后端长时间不推送时曲线也不会停住）。
  * 两者共用同一个时间戳节流，避免重复采样。
  */
-export function useRateHistory(stats: Stats | undefined): RateSample[] {
+export function useRateHistory(stats: Stats | undefined, running = true): RateSample[] {
   const [samples, setSamples] = useState<RateSample[]>([]);
   const statsRef = useRef<Stats | undefined>(stats);
   const lastSampleAt = useRef(0);
@@ -36,21 +36,22 @@ export function useRateHistory(stats: Stats | undefined): RateSample[] {
     });
   }, []);
 
-  // SSE 推送到达时立即采样。
+  // SSE 推送到达时立即采样（仅运行态采样，避免待机空转）。
   useEffect(() => {
-    if (!stats) return;
+    if (!running || !stats) return;
     push(stats.upSpeed, stats.downSpeed);
-  }, [stats, push]);
+  }, [running, stats, push]);
 
-  // 定时器兜底采样。
+  // 定时器兜底采样：待机时停止定时器以节省主线程与电量。
   useEffect(() => {
+    if (!running) return;
     const timer = window.setInterval(() => {
       const cur = statsRef.current;
       if (!cur) return;
       push(cur.upSpeed, cur.downSpeed);
     }, MIN_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [push]);
+  }, [running, push]);
 
   return samples;
 }

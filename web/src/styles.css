@@ -32,9 +32,21 @@ body {
   box-shadow: var(--ring);
 }
 
+button,
+a,
+input,
+select,
+textarea,
+[role='button'],
+[role='switch'] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* ==================== 桌面壳层：左侧导航 + 右侧主区 ==================== */
 .shell {
   height: 100%;
+  height: 100dvh;
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
 }
@@ -49,6 +61,8 @@ body {
   -webkit-backdrop-filter: blur(22px);
   border-right: 1px solid var(--line);
   user-select: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .sidebar-top {
@@ -253,6 +267,7 @@ body {
 .main {
   height: 100%;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 20px 24px 20px;
   display: flex;
   flex-direction: column;
@@ -345,6 +360,7 @@ body {
 }
 
 .hero-orb {
+  position: relative;
   width: 48px;
   height: 48px;
   border-radius: 15px;
@@ -355,7 +371,8 @@ body {
   background: var(--surface);
   color: var(--text-mute);
   border: 1px solid var(--line);
-  transition: all 0.25s var(--ease);
+  transition: background-color 0.25s var(--ease), border-color 0.25s var(--ease),
+    color 0.25s var(--ease);
 }
 
 .hero-orb svg {
@@ -367,17 +384,31 @@ body {
   background: linear-gradient(135deg, #059669, #0d9488);
   color: #fff;
   border-color: transparent;
-  box-shadow: 0 8px 22px rgba(5, 150, 105, 0.28), 0 0 0 0 rgba(5, 150, 105, 0.26);
-  animation: orb-breathe 2.8s ease-in-out infinite;
+}
+
+.hero-orb.on::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  border: 2px solid var(--emerald);
+  opacity: 0;
+  pointer-events: none;
+  animation: orb-breathe 2.8s var(--ease) infinite;
 }
 
 @keyframes orb-breathe {
-  0%,
-  100% {
-    box-shadow: 0 8px 22px rgba(5, 150, 105, 0.28), 0 0 0 0 rgba(5, 150, 105, 0.24);
+  0% {
+    transform: scale(0.92);
+    opacity: 0.42;
   }
-  50% {
-    box-shadow: 0 8px 22px rgba(5, 150, 105, 0.28), 0 0 0 7px rgba(5, 150, 105, 0);
+  70% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
   }
 }
 
@@ -455,7 +486,7 @@ body {
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.16s var(--ease);
+  transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
 }
 
 .segmented-sm .seg-btn {
@@ -492,7 +523,8 @@ body {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.16s var(--ease);
+  transition: background-color 0.16s var(--ease), border-color 0.16s var(--ease),
+    color 0.16s var(--ease), transform 0.16s var(--ease), opacity 0.16s var(--ease);
   white-space: nowrap;
 }
 
@@ -893,14 +925,6 @@ body {
   min-width: 0;
 }
 
-.speed-box-up {
-  background: linear-gradient(135deg, rgba(224, 242, 254, 0.55), rgba(244, 240, 232, 0.6));
-}
-
-.speed-box-down {
-  background: linear-gradient(135deg, rgba(209, 250, 229, 0.55), rgba(244, 240, 232, 0.6));
-}
-
 .speed-label {
   display: flex;
   align-items: center;
@@ -1190,6 +1214,8 @@ body {
   gap: 10px;
   padding: 3px 6px;
   border-radius: 6px;
+  content-visibility: auto;
+  contain-intrinsic-size: 0 26px;
 }
 
 .log-row:hover {
@@ -1416,7 +1442,8 @@ body {
   background: var(--surface);
   color: var(--text-mute);
   border: 1px solid var(--line);
-  transition: all 0.22s var(--ease);
+  transition: background-color 0.22s var(--ease), border-color 0.22s var(--ease),
+    color 0.22s var(--ease);
 }
 
 .hotspot-badge svg {
@@ -1556,7 +1583,8 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.26s var(--ease);
+  transition: background-color 0.26s var(--ease), border-color 0.26s var(--ease),
+    color 0.26s var(--ease);
 }
 
 .ws-beacon-core svg {
@@ -1717,7 +1745,8 @@ body {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.16s var(--ease);
+  transition: background-color 0.16s var(--ease), border-color 0.16s var(--ease),
+    color 0.16s var(--ease);
 }
 
 .ws-priv-pill svg {
@@ -1781,14 +1810,6 @@ body {
   border-radius: var(--radius-md);
   background: var(--surface);
   border: 1px solid var(--line-soft);
-}
-
-.ws-live-tile.down {
-  background: linear-gradient(135deg, rgba(209, 250, 229, 0.55), rgba(244, 240, 232, 0.58));
-}
-
-.ws-live-tile.up {
-  background: linear-gradient(135deg, rgba(224, 242, 254, 0.55), rgba(244, 240, 232, 0.58));
 }
 
 .ws-live-lbl {
@@ -1855,7 +1876,7 @@ body {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.16s var(--ease);
+  transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
 }
 
 .ws-seg-btn:hover:not(:disabled) {
@@ -1926,19 +1947,19 @@ body {
 }
 
 .ws-strength.weak {
-  color: var(--warn, #d97706);
+  color: var(--warn-text);
 }
 
 .ws-strength.medium {
-  color: var(--ink-muted, #6b7280);
+  color: var(--text-mute);
 }
 
 .ws-strength.strong {
-  color: var(--accent, #2563eb);
+  color: var(--lake);
 }
 
 .ws-strength.fortress {
-  color: var(--ok, #16a34a);
+  color: var(--ok-text);
 }
 
 /* 在线设备列表 */
@@ -2064,7 +2085,8 @@ body {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.16s var(--ease);
+  transition: background-color 0.16s var(--ease), border-color 0.16s var(--ease),
+    color 0.16s var(--ease);
 }
 
 .ws-access-btn:hover:not(:disabled) {
@@ -2349,7 +2371,7 @@ body {
   background: var(--warn-soft);
   border: 1px solid var(--warn-border);
   font-size: 11.5px;
-  color: #92400e;
+  color: var(--warn-text);
 }
 
 .ws-preset-grid {
@@ -2372,7 +2394,8 @@ body {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.14s var(--ease);
+  transition: background-color 0.14s var(--ease), border-color 0.14s var(--ease),
+    color 0.14s var(--ease);
 }
 
 .ws-preset-chip small {
@@ -2549,33 +2572,11 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero-orb.on,
+  .hero-orb.on::after,
   .hero-orb.busy,
   .hotspot-badge.busy,
   .ws-beacon.live .ws-ring-1,
-  .ws-beacon.live .ws-ring-2 {
-    animation: none;
-  }
-}
-
-@media (max-width: 1060px) {
-  .shell {
-    grid-template-columns: 200px minmax(0, 1fr);
-  }
-  .bento {
-    grid-template-columns: 316px minmax(0, 1fr);
-  }
-  .hero {
-    padding: 15px 18px;
-  }
-  .main {
-    padding: 16px 18px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .hero-orb.on,
-  .hero-orb.busy,
+  .ws-beacon.live .ws-ring-2,
   .spin {
     animation: none;
   }

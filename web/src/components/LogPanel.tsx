@@ -1,6 +1,8 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import type { IndexedLogEntry } from '../hooks/useBackend';
 import type { LogEntry } from '../types';
 import { formatClock } from '../format';
+import { copyToClipboard } from '../utils/clipboard';
 
 type Filter = 'all' | 'warn' | 'error';
 
@@ -17,7 +19,7 @@ function matchFilter(entry: LogEntry, filter: Filter): boolean {
 }
 
 interface LogPanelProps {
-  logs: LogEntry[];
+  logs: IndexedLogEntry[];
   onClear?: () => void;
   trace?: boolean;
   onToggleTrace?: (enabled: boolean) => void;
@@ -35,9 +37,18 @@ export const LogPanel = memo(function LogPanel({
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const deferredQuery = useDeferredValue(query);
 
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return logs.filter((l) => {
       if (!matchFilter(l, filter)) return false;
       if (q && !l.message.toLowerCase().includes(q) && !l.level.toLowerCase().includes(q)) {
@@ -45,12 +56,15 @@ export const LogPanel = memo(function LogPanel({
       }
       return true;
     });
-  }, [logs, filter, query]);
+  }, [logs, filter, deferredQuery]);
 
   useEffect(() => {
     if (!autoScroll || paused) return;
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    const frame = window.requestAnimationFrame(() => {
+      const el = listRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [visible, autoScroll, paused]);
 
   const onScroll = () => {
@@ -68,13 +82,15 @@ export const LogPanel = memo(function LogPanel({
   };
 
   const handleCopy = () => {
-    if (visible.length === 0 || !navigator.clipboard) return;
+    if (visible.length === 0) return;
     const text = visible
       .map((e) => `${formatClock(e.time)} [${e.level.toUpperCase()}] ${e.message}`)
       .join('\n');
-    void navigator.clipboard.writeText(text).then(() => {
+    void copyToClipboard(text).then((ok) => {
+      if (!ok) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
     });
   };
 
@@ -189,8 +205,8 @@ export const LogPanel = memo(function LogPanel({
             {filter === 'all' && !query.trim() ? '暂无运行日志' : '当前筛选条件下没有日志'}
           </div>
         )}
-        {visible.map((entry, idx) => (
-          <div key={`${entry.time}|${idx}`} className={`log-row log-${entry.level}`}>
+        {visible.map((entry) => (
+          <div key={entry.seq} className={`log-row log-${entry.level}`}>
             <span className="log-time mono">{formatClock(entry.time)}</span>
             <span className="log-level">{entry.level.toUpperCase()}</span>
             <span className="log-msg">{entry.message}</span>

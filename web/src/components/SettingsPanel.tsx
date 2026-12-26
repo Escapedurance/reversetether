@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { Config, DeviceInfo, RouteMode } from '../types';
 
 interface Props {
@@ -7,7 +7,7 @@ interface Props {
   busy: boolean;
   autoStart: boolean;
   autoStartStale: boolean;
-  onSave: (config: Config) => void;
+  onSave: (config: Config) => Promise<boolean> | boolean | void;
   onToggleAutoStart: (enabled: boolean) => void;
 }
 
@@ -47,17 +47,29 @@ export const SettingsPanel = memo(function SettingsPanel({
 }: Props) {
   const [draft, setDraft] = useState<Draft>(() => toDraft(config));
   const [savedNotice, setSavedNotice] = useState(false);
+  const [syncRev, setSyncRev] = useState(0);
   const syncedKey = useRef(JSON.stringify(toDraft(config)));
+  const savedTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== undefined) window.clearTimeout(savedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const next = toDraft(config);
     const key = JSON.stringify(next);
     if (key === syncedKey.current) return;
     syncedKey.current = key;
+    setSyncRev((r) => r + 1);
     setDraft(next);
   }, [config]);
 
-  const dirty = JSON.stringify(draft) !== syncedKey.current;
+  const dirty = useMemo(
+    () => JSON.stringify(draft) !== syncedKey.current,
+    [draft, syncRev],
+  );
 
   const portErr =
     !Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535
@@ -84,9 +96,9 @@ export const SettingsPanel = memo(function SettingsPanel({
     setDraft(toDraft(config));
   };
 
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (hasErrors) return;
+    if (hasErrors || busy) return;
     const payload: Config = {
       ...config,
       mode: config.mode,
@@ -103,10 +115,13 @@ export const SettingsPanel = memo(function SettingsPanel({
       autoConnect: draft.autoConnect,
       trace: draft.trace,
     };
+    const ok = await onSave(payload);
+    if (ok === false) return;
     syncedKey.current = JSON.stringify(toDraft(payload));
-    onSave(payload);
+    setSyncRev((r) => r + 1);
     setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 2000);
+    if (savedTimerRef.current !== undefined) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => setSavedNotice(false), 2000);
   };
 
   return (
@@ -117,7 +132,7 @@ export const SettingsPanel = memo(function SettingsPanel({
           <span className="card-note">修改参数后点击「保存设置」生效</span>
         </div>
 
-        <form className="settings-form" onSubmit={submit}>
+        <form className="settings-form" onSubmit={(e) => void submit(e)}>
           <div className="settings-switch-row">
             <div className="field">
               <span className="field-label">开机自动启动</span>

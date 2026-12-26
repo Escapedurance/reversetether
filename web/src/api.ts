@@ -45,31 +45,51 @@ export function getAuthToken(): string {
   return sessionToken;
 }
 
+const DEFAULT_TIMEOUT_MS = 15_000;
+const LONG_TIMEOUT_MS = 60_000;
+
 export class ApiError extends Error {
-  constructor(message: string) {
+  status?: number;
+  constructor(message: string, status?: number) {
     super(message);
     this.name = 'ApiError';
+    this.status = status;
   }
 }
 
-async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function jsonFetch<T>(
+  path: string,
+  init?: RequestInit,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<T> {
   let res: Response;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (sessionToken) {
     headers['X-RVT-Token'] = sessionToken;
   }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     res = await fetch(`${API_BASE}${path}`, {
       ...init,
+      signal: init?.signal ?? controller.signal,
       headers: {
         ...headers,
         ...(init?.headers as Record<string, string> | undefined),
       },
     });
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查本地服务或网络状态`);
+    }
     throw new ApiError(`无法连接本地服务（${err instanceof Error ? err.message : '网络错误'}）`);
+  } finally {
+    window.clearTimeout(timer);
   }
   if (!res.ok) {
+    if (res.status === 401) {
+      throw new ApiError('会话鉴权已过期或无效，请刷新页面重新连接', 401);
+    }
     let msg = `服务返回 HTTP ${res.status}`;
     try {
       const body = (await res.json()) as Partial<ApiResponse>;
@@ -79,7 +99,7 @@ async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // 非 JSON 错误响应保留状态码提示
     }
-    throw new ApiError(msg);
+    throw new ApiError(msg, res.status);
   }
   try {
     return (await res.json()) as T;
@@ -89,11 +109,19 @@ async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /** 通用请求包装：后端以 {ok,error} 表达业务失败。 */
-async function callWithOk(path: string, body: unknown): Promise<ApiResponse> {
-  const resp = await jsonFetch<ApiResponse>(path, {
-    method: 'POST',
-    body: JSON.stringify(body),
-  });
+async function callWithOk(
+  path: string,
+  body: unknown,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<ApiResponse> {
+  const resp = await jsonFetch<ApiResponse>(
+    path,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+    timeoutMs,
+  );
   if (!resp || resp.ok !== true) {
     throw new ApiError(resp?.error || '未知错误');
   }
@@ -118,14 +146,18 @@ export function clearLogs(): Promise<ApiResponse> {
 }
 
 export function runDiagnose(): Promise<DiagnoseReport> {
-  return jsonFetch<DiagnoseReport>('/diagnose', {
-    method: 'POST',
-    body: '{}',
-  });
+  return jsonFetch<DiagnoseReport>(
+    '/diagnose',
+    {
+      method: 'POST',
+      body: '{}',
+    },
+    LONG_TIMEOUT_MS,
+  );
 }
 
 export function start(req: StartRequest): Promise<ApiResponse> {
-  return callWithOk('/start', req);
+  return callWithOk('/start', req, LONG_TIMEOUT_MS);
 }
 
 export function stop(req: StopRequest): Promise<ApiResponse> {
@@ -149,7 +181,7 @@ export function checkAttachments(serial: string): Promise<AttachmentsState> {
 }
 
 export function updateAttachments(req: UpdateAttachmentRequest): Promise<ApiResponse> {
-  return callWithOk('/attachments/update', req);
+  return callWithOk('/attachments/update', req, LONG_TIMEOUT_MS);
 }
 
 export function fetchHotspot(): Promise<HotspotStatus> {

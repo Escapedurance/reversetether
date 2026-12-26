@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { RateSample } from '../hooks/useRateHistory';
 import { formatRate } from '../format';
 
@@ -39,6 +39,15 @@ export function RateChart({ samples, width = 560, height = 196 }: Props) {
   const gradUp = useId();
   const gradDown = useId();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const rectRef = useRef<DOMRect | null>(null);
+  const rafRef = useRef<number | undefined>(undefined);
+  const pendingXRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== undefined) window.cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
 
   const innerW = width - PADDING.left - PADDING.right;
   const innerH = height - PADDING.top - PADDING.bottom;
@@ -90,13 +99,49 @@ export function RateChart({ samples, width = 560, height = 196 }: Props) {
   const activeUp = activeIdx !== null ? upPts[activeIdx] : null;
   const activeDown = activeIdx !== null ? downPts[activeIdx] : null;
 
-  const handlePointerMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!hasTraffic || samples.length < 2) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const svgX = ((e.clientX - rect.left) / rect.width) * width;
+  const flushPointerX = () => {
+    rafRef.current = undefined;
+    const clientX = pendingXRef.current;
+    const rect = rectRef.current;
+    if (clientX === null || !rect || rect.width <= 0 || !hasTraffic || samples.length < 2) return;
+    const svgX = ((clientX - rect.left) / rect.width) * width;
     const ratio = Math.min(1, Math.max(0, (svgX - PADDING.left) / innerW));
     setHoverIdx(Math.round(ratio * (samples.length - 1)));
+  };
+
+  const schedulePointerUpdate = (svg: SVGSVGElement, clientX: number, refreshRect = false) => {
+    if (!hasTraffic || samples.length < 2) return;
+    if (refreshRect || !rectRef.current) {
+      rectRef.current = svg.getBoundingClientRect();
+    }
+    pendingXRef.current = clientX;
+    if (rafRef.current === undefined) {
+      rafRef.current = window.requestAnimationFrame(flushPointerX);
+    }
+  };
+
+  const clearPointer = () => {
+    if (rafRef.current !== undefined) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = undefined;
+    }
+    pendingXRef.current = null;
+    rectRef.current = null;
+    setHoverIdx(null);
+  };
+
+  const handlePointerEnter = (e: React.PointerEvent<SVGSVGElement>) => {
+    rectRef.current = e.currentTarget.getBoundingClientRect();
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    schedulePointerUpdate(e.currentTarget, e.clientX);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'touch') {
+      schedulePointerUpdate(e.currentTarget, e.clientX, true);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
@@ -135,9 +180,12 @@ export function RateChart({ samples, width = 560, height = 196 }: Props) {
           : `上下行速率随时间变化，峰值 ${formatRate(max)}`
       }
       preserveAspectRatio="xMidYMid meet"
-      onMouseMove={handlePointerMove}
-      onMouseLeave={() => setHoverIdx(null)}
-      onBlur={() => setHoverIdx(null)}
+      onPointerEnter={handlePointerEnter}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={clearPointer}
+      onPointerCancel={clearPointer}
+      onBlur={clearPointer}
       onKeyDown={handleKeyDown}
     >
       <defs>

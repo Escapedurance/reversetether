@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type {
   DNSProtectionStatus,
   HotspotDNSOptions,
@@ -54,7 +55,27 @@ export interface HotspotSidePanelProps {
   handleElevate: () => Promise<void>;
 }
 
-export function HotspotSidePanel(props: HotspotSidePanelProps) {
+const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+function validateCustomDns(raw: string): string {
+  const parts = raw
+    .split(/[\s,;，；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return '请输入至少一个 IPv4 地址，如 223.5.5.5';
+  const bad = parts.find((p) => !IPV4_RE.test(p));
+  return bad ? `无效的 IPv4 地址：${bad}` : '';
+}
+
+function validateProxyPort(raw: string): string {
+  const n = Number(raw);
+  if (!raw.trim() || !Number.isInteger(n) || n < 1024 || n > 65535) {
+    return '监听端口需为 1024 至 65535 之间的整数';
+  }
+  return '';
+}
+
+export const HotspotSidePanel = memo(function HotspotSidePanel(props: HotspotSidePanelProps) {
   const {
     running,
     busy,
@@ -96,6 +117,9 @@ export function HotspotSidePanel(props: HotspotSidePanelProps) {
     stopWired,
     handleElevate,
   } = props;
+
+  const dnsCustomErr = dnsPreset === 'custom' ? validateCustomDns(dnsCustom) : '';
+  const proxyPortErr = !proxy?.running ? validateProxyPort(proxyPort) : '';
 
   return (
     <div className="ws-col-side">
@@ -313,14 +337,22 @@ export function HotspotSidePanel(props: HotspotSidePanelProps) {
                 </div>
 
                 {dnsPreset === 'custom' && (
-                  <input
-                    type="text"
-                    className="input mono"
-                    placeholder="输入 IPv4，如 223.5.5.5, 119.29.29.29"
-                    value={dnsCustom}
-                    disabled={busy}
-                    onChange={(e) => setDnsCustom(e.target.value)}
-                  />
+                  <div className="field">
+                    <input
+                      type="text"
+                      className={`input mono${dnsCustomErr ? ' input-invalid' : ''}`}
+                      placeholder="输入 IPv4，如 223.5.5.5, 119.29.29.29"
+                      value={dnsCustom}
+                      disabled={busy}
+                      aria-invalid={Boolean(dnsCustomErr)}
+                      onChange={(e) => setDnsCustom(e.target.value)}
+                    />
+                    {dnsCustomErr && (
+                      <span className="field-error" role="alert">
+                        {dnsCustomErr}
+                      </span>
+                    )}
+                  </div>
                 )}
 
                 <label className="ws-check">
@@ -346,7 +378,11 @@ export function HotspotSidePanel(props: HotspotSidePanelProps) {
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    disabled={busy || (!isAdmin && !(running && isSelfEngine))}
+                    disabled={
+                      busy ||
+                      Boolean(dnsCustomErr) ||
+                      (!isAdmin && !(running && isSelfEngine))
+                    }
                     onClick={() =>
                       void configureDNS({
                         enabled: true,
@@ -403,11 +439,12 @@ export function HotspotSidePanel(props: HotspotSidePanelProps) {
                     <span className="field-label">监听端口</span>
                     <input
                       type="number"
-                      className="input mono"
+                      className={`input mono${proxyPortErr ? ' input-invalid' : ''}`}
                       min={1024}
                       max={65535}
                       value={proxyPort}
                       disabled={busy || proxy?.running}
+                      aria-invalid={Boolean(proxyPortErr)}
                       onChange={(e) => setProxyPort(e.target.value)}
                     />
                   </label>
@@ -451,6 +488,12 @@ export function HotspotSidePanel(props: HotspotSidePanelProps) {
                   </div>
                 )}
 
+                {proxyPortErr && (
+                  <span className="field-error" role="alert">
+                    {proxyPortErr}
+                  </span>
+                )}
+
                 {proxy?.error && <div className="hotspot-inline-error">{proxy.error}</div>}
 
                 <div className="ws-mod-actions">
@@ -467,7 +510,7 @@ export function HotspotSidePanel(props: HotspotSidePanelProps) {
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={busy}
+                      disabled={busy || Boolean(proxyPortErr)}
                       onClick={() =>
                         void configureProxy({
                           enabled: true,
@@ -584,4 +627,4 @@ export function HotspotSidePanel(props: HotspotSidePanelProps) {
       </section>
     </div>
   );
-}
+});

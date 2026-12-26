@@ -1,5 +1,6 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { AttachmentInfo, AttachmentsState, DeviceInfo, UpdateAttachmentRequest } from '../types';
+import { copyToClipboard } from '../utils/clipboard';
 
 interface Props {
   device: DeviceInfo | null;
@@ -8,6 +9,7 @@ interface Props {
   onSelectSerial: (serial: string) => void;
   onRefresh: () => Promise<void> | void;
   attachments: AttachmentsState | undefined;
+  loading?: boolean;
   running: boolean;
   busy: boolean;
   onCheckAttachments: (serial: string) => Promise<void> | void;
@@ -100,6 +102,7 @@ export const DeviceCard = memo(function DeviceCard({
   onSelectSerial,
   onRefresh,
   attachments,
+  loading = false,
   running,
   busy,
   onCheckAttachments,
@@ -109,7 +112,17 @@ export const DeviceCard = memo(function DeviceCard({
 }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
-  const hint = deviceHint(device, adbError, adbRestarting);
+  const refreshTimerRef = useRef<number | undefined>(undefined);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== undefined) window.clearTimeout(refreshTimerRef.current);
+      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const hint = loading ? null : deviceHint(device, adbError, adbRestarting);
   const stateText = device ? STATE_LABEL[device.state.toLowerCase()] ?? device.state : '无设备';
   const attachmentItems = attachments?.items ?? [];
   const hasUpdatable = attachmentItems.some((item) => item.canUpdate && !item.upToDate);
@@ -120,15 +133,18 @@ export const DeviceCard = memo(function DeviceCard({
     try {
       await onRefresh();
     } finally {
-      window.setTimeout(() => setRefreshing(false), 320);
+      if (refreshTimerRef.current !== undefined) window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = window.setTimeout(() => setRefreshing(false), 320);
     }
   };
 
   const handleCopySerial = () => {
-    if (!device?.serial || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(device.serial).then(() => {
+    if (!device?.serial) return;
+    void copyToClipboard(device.serial).then((ok) => {
+      if (!ok) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
+      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
     });
   };
 
@@ -294,7 +310,9 @@ export const DeviceCard = memo(function DeviceCard({
           )}
         </>
       ) : (
-        <div className="device-empty">未检测到已连接的安卓设备</div>
+        <div className="device-empty">
+          {loading ? '正在读取已连接设备…' : '未检测到已连接的安卓设备'}
+        </div>
       )}
 
       {hint && (

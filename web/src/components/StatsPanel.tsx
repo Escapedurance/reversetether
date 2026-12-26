@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { DiagnoseReport, RelayStatus, Stats } from '../types';
 import { formatBytes, formatDuration, formatRate } from '../format';
 import { RateChart } from './RateChart';
@@ -25,7 +25,14 @@ function udpModeText(mode: string): string {
   return 'UDP 代理';
 }
 
-export function StatsPanel({ stats, samples, uptimeSecs, running, relayStatus, onDiagnose }: Props) {
+export const StatsPanel = memo(function StatsPanel({
+  stats,
+  samples,
+  uptimeSecs,
+  running,
+  relayStatus,
+  onDiagnose,
+}: Props) {
   const s = stats;
   const [diagBusy, setDiagBusy] = useState(false);
   const [diagReport, setDiagReport] = useState<DiagnoseReport | null>(null);
@@ -212,4 +219,4 @@ export function StatsPanel({ stats, samples, uptimeSecs, running, relayStatus, o
       )}
     </section>
   );
-}
+});

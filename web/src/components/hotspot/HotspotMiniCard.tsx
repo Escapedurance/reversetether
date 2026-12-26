@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { formatRate } from '../../format';
 import type { HotspotStatus } from '../../types';
 import { BAND_LABELS } from './helpers';
@@ -15,7 +16,7 @@ interface HotspotMiniCardProps {
   onOpenFull?: () => void;
 }
 
-export function HotspotMiniCard({
+export const HotspotMiniCard = memo(function HotspotMiniCard({
   status,
   running,
   supported,
@@ -99,4 +100,4 @@ export function HotspotMiniCard({
       )}
     </section>
   );
-}
+});

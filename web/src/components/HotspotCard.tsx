@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { formatRate } from '../format';
 import type { HotspotBackend } from '../hooks/useHotspot';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   BAND_FULL_LABELS,
   evaluatePasswordStrength,
@@ -141,7 +142,9 @@ export const HotspotCard = memo(function HotspotCard({ hotspot, compact = false,
 
   const copyText = (key: string, text: string) => {
     if (!text) return;
-    void navigator.clipboard?.writeText(text).then(() => setCopiedKey(key));
+    void copyToClipboard(text).then((ok) => {
+      if (ok) setCopiedKey(key);
+    });
   };
 
   const toggle = () => {
