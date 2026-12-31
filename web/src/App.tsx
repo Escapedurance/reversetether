@@ -1,11 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBackend } from './hooks/useBackend';
 import { useHotspot } from './hooks/useHotspot';
 import { useRateHistory } from './hooks/useRateHistory';
 import { DeviceCard } from './components/DeviceCard';
 import { HotspotMiniCard } from './components/hotspot/HotspotMiniCard';
 import { StatsPanel } from './components/StatsPanel';
+import { ToastStack, type ToastItem, type ToastTone } from './components/Toast';
 import { formatDuration } from './format';
+import { diagnoseErrorTip } from './utils/errorTips';
 import type { Config, DeviceInfo } from './types';
 
 const HotspotCard = lazy(() =>
@@ -23,7 +25,7 @@ const EMPTY_DEVICES: DeviceInfo[] = [];
 type Tab = 'overview' | 'hotspot' | 'logs' | 'settings';
 type ThemeMode = 'dark' | 'light';
 
-const THEME_STORAGE_KEY = 'rvt-theme';
+const THEME_STORAGE_KEY = 'rvt-theme-v2';
 
 function loadInitialTheme(): ThemeMode {
   try {
@@ -32,7 +34,7 @@ function loadInitialTheme(): ThemeMode {
   } catch {
     // ignore storage errors
   }
-  return 'dark';
+  return 'light';
 }
 
 const DEFAULT_CONFIG: Config = {
@@ -45,6 +47,8 @@ const DEFAULT_CONFIG: Config = {
   proxyAddr: '',
   udpDirect: false,
   allowQUIC: false,
+  enableIPv6: false,
+  bypassApps: '',
   directDomains: '',
   proxyDomains: '',
   autoConnect: false,
@@ -55,6 +59,39 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('overview');
   const [serial, setSerial] = useState('');
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(0);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (text: string, tone: ToastTone = 'info') => {
+      const id = ++toastIdRef.current;
+      setToasts((prev) => [...prev.slice(-2), { id, tone, text }]);
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 2600);
+      toastTimersRef.current.set(id, timer);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
 
   const backend = useBackend();
   const hotspot = useHotspot(tab === 'overview' || tab === 'hotspot');
@@ -106,12 +143,13 @@ export default function App() {
   }, [state, devices, serial]);
 
   const running = state?.running ?? false;
+  const selectedRunning = Boolean(device?.running || (devices.length <= 1 && running));
   const samples = useRateHistory(state?.stats, running);
 
   const handleToggle = useCallback(() => {
     if (backend.busy) return;
-    if (state?.running) {
-      void backend.doStop({ mode: 'apk' });
+    if (selectedRunning) {
+      void backend.doStop({ mode: 'apk', serial: device?.serial || '' });
       return;
     }
     void backend.doStart({
@@ -119,17 +157,19 @@ export default function App() {
       port: config.port,
       dns: config.dns,
       waitSec: config.waitSec,
-      serial: config.serial,
+      serial: device?.serial || config.serial,
       routeMode: config.routeMode ?? 'smart',
       proxyAddr: config.proxyAddr ?? '',
       udpDirect: Boolean(config.udpDirect),
       allowQUIC: Boolean(config.allowQUIC),
+      enableIPv6: Boolean(config.enableIPv6),
+      bypassApps: config.bypassApps ?? '',
       directDomains: config.directDomains ?? '',
       proxyDomains: config.proxyDomains ?? '',
       autoConnect: Boolean(config.autoConnect),
       trace: Boolean(config.trace),
     });
-  }, [backend, config, state?.running]);
+  }, [backend, config, device?.serial, selectedRunning]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -157,6 +197,8 @@ export default function App() {
         proxyAddr: next.proxyAddr ?? '',
         udpDirect: Boolean(next.udpDirect),
         allowQUIC: Boolean(next.allowQUIC),
+        enableIPv6: Boolean(next.enableIPv6),
+        bypassApps: next.bypassApps ?? '',
         directDomains: next.directDomains ?? '',
         proxyDomains: next.proxyDomains ?? '',
         autoConnect: Boolean(next.autoConnect),
@@ -174,6 +216,7 @@ export default function App() {
   );
 
   const handleOpenHotspot = useCallback(() => setTab('hotspot'), []);
+  const handleOpenSettings = useCallback(() => setTab('settings'), []);
   const handleClearLogs = useCallback(() => {
     void backend.doClearLogs();
   }, [backend]);
@@ -198,6 +241,11 @@ export default function App() {
   const apkDisabled = !apkInfo || !apkInfo.available;
 
   const link = running ? state?.linkStatus : undefined;
+  const activeErrorText =
+    backend.apiError ||
+    backend.lastError ||
+    (link && !link.ok ? link.message : '');
+  const errorTip = useMemo(() => diagnoseErrorTip(activeErrorText), [activeErrorText]);
   const errorLogCount = useMemo(
     () => backend.logs.reduce((n, e) => (e.level === 'error' ? n + 1 : n), 0),
     [backend.logs],
@@ -225,10 +273,11 @@ export default function App() {
           <div className="brand">
             <span className="brand-mark" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M5 12.55a11 11 0 0 1 14.08 0" />
-                <path d="M1.42 9a16 16 0 0 1 21.16 0" />
-                <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
-                <circle cx="12" cy="20" r="1.2" fill="currentColor" />
+                <path d="M8 5v11" stroke="var(--down)" />
+                <path d="M4.8 13.2 8 17l3.2-3.8" stroke="var(--down)" />
+                <path d="M16 19V8" stroke="var(--up)" />
+                <path d="M12.8 10.8 16 7l3.2 3.8" stroke="var(--up)" />
+                <path d="M12 10.2 13.5 12 12 13.8 10.5 12Z" fill="var(--color-champagne)" stroke="none" />
               </svg>
             </span>
             <div>
@@ -395,6 +444,19 @@ export default function App() {
           </div>
         )}
 
+        {errorTip && (
+          <div className="alert alert-tip" role="note">
+            <div className="alert-body alert-tip-body">
+              <strong>排障建议 · {errorTip.title}</strong>
+              <ol className="error-tip-list">
+                {errorTip.steps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+            </div>
+          </div>
+        )}
+
         {tab === 'overview' && (
           <>
             <section className={`hero${running ? ' hero-connected' : ''}`}>
@@ -414,6 +476,11 @@ export default function App() {
                       <span className={`tag ${running ? 'tag-ok' : 'tag-muted'}`}>
                         App 模式 · 免 Root
                       </span>
+                      {(state?.activeCount ?? 0) > 1 && (
+                        <span className="tag tag-lake">
+                          {state?.activeCount} 台设备并发中
+                        </span>
+                      )}
                     </div>
                   </div>
                   <p className="hero-desc">{heroDesc}</p>
@@ -423,13 +490,23 @@ export default function App() {
               <div className="hero-right">
                 <button
                   type="button"
-                  className={running ? 'btn btn-danger btn-lg' : 'btn btn-primary btn-lg'}
+                  className={selectedRunning ? 'btn btn-danger btn-lg' : 'btn btn-primary btn-lg'}
                   onClick={handleToggle}
-                  disabled={backend.busy || (!running && apkDisabled)}
-                  title={!running && apkDisabled ? apkInfo?.unavailable : '快捷键：Ctrl + Enter'}
+                  disabled={backend.busy || (!selectedRunning && apkDisabled)}
+                  title={!selectedRunning && apkDisabled ? apkInfo?.unavailable : '快捷键：Ctrl + Enter'}
                 >
-                  {backend.busy ? '处理中…' : running ? '断开共享' : '连接共享'}
+                  {backend.busy ? '处理中…' : selectedRunning ? '断开共享' : '连接共享'}
                 </button>
+                {(state?.activeCount ?? 0) > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={backend.busy}
+                    onClick={() => void backend.doStop({ mode: 'apk' })}
+                  >
+                    断开全部
+                  </button>
+                )}
                 <span className="hero-shortcut" aria-hidden="true">
                   <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
                 </span>
@@ -452,6 +529,7 @@ export default function App() {
                   onUpdateAttachments={backend.doUpdateAttachments}
                   adbError={backend.adbError}
                   adbRestarting={backend.adbRestarting}
+                  onToast={pushToast}
                 />
                 <HotspotMiniCard
                   status={hotspot.status}
@@ -473,6 +551,7 @@ export default function App() {
                 running={running}
                 relayStatus={state?.relayStatus}
                 onDiagnose={backend.doDiagnose}
+                onOpenRoutingRules={handleOpenSettings}
               />
             </div>
           </>
@@ -505,10 +584,12 @@ export default function App() {
               autoStartStale={state?.autoStartStale ?? false}
               onSave={handleSave}
               onToggleAutoStart={handleToggleAutoStart}
+              onToast={pushToast}
             />
           </Suspense>
         )}
       </main>
+      <ToastStack items={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

@@ -20,6 +20,8 @@ export interface DeviceInfo {
   android: string;
   abi: string;
   ready: boolean;
+  running?: boolean;
+  port?: number;
 }
 
 export interface Stats {
@@ -45,6 +47,8 @@ export interface Config {
   proxyAddr?: string;
   udpDirect?: boolean;
   allowQUIC?: boolean;
+  enableIPv6?: boolean;
+  bypassApps?: string;
   directDomains?: string;
   proxyDomains?: string;
   autoConnect?: boolean;
@@ -58,6 +62,7 @@ export interface RelayStatus {
   dotEnabled: boolean;
   dotAddr?: string;
   allowQUIC: boolean;
+  enableIPv6?: boolean;
   trace: boolean;
 }
 
@@ -73,6 +78,14 @@ export interface DiagnoseReport {
   checkedAt: string;
   upstream?: string;
   items: DiagnoseItem[];
+}
+
+export interface RulesStatus {
+  usingExternal: boolean;
+  domainCount: number;
+  cidrCount: number;
+  updatedAt?: string;
+  source: string;
 }
 
 export interface LinkStatus {
@@ -113,6 +126,7 @@ export interface AttachmentsState {
 
 export interface State {
   running: boolean;
+  activeCount?: number;
   mode: Mode;
   available: ModeInfo[];
   device: DeviceInfo | null;
@@ -156,6 +170,8 @@ export interface StartRequest {
   proxyAddr?: string;
   udpDirect?: boolean;
   allowQUIC?: boolean;
+  enableIPv6?: boolean;
+  bypassApps?: string;
   directDomains?: string;
   proxyDomains?: string;
   autoConnect?: boolean;
@@ -164,6 +180,7 @@ export interface StartRequest {
 
 export interface StopRequest {
   mode: Mode;
+  serial?: string;
 }
 
 export interface ConfigRequest {
@@ -176,6 +193,8 @@ export interface ConfigRequest {
   proxyAddr?: string;
   udpDirect?: boolean;
   allowQUIC?: boolean;
+  enableIPv6?: boolean;
+  bypassApps?: string;
   directDomains?: string;
   proxyDomains?: string;
   autoConnect?: boolean;

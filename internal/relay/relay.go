@@ -1,12 +1,8 @@
 // Package relay 是电脑端隧道中继服务。
 //
-// 它监听一个本地端口，接受手机通过 adb reverse 送过来的隧道连接：
-// 每条连接开头是握手（目标地址 + 端口 + 协议），之后就是裸字节流。
-// 中继据此在电脑上建立到目标的真实连接，双向搬运数据。
-//
-// 两种模式都用它：
-//   - root 全隧道模式：手机端独立程序在设备上建立 tun，把 IP 包交给这里
-//   - 传统 APK 模式：手机端 App 建立 tun 后连到这里
+// 它监听一个本地端口，接受手机端 App（VpnService）通过 adb reverse 送过来的隧道连接：
+// 每条连接开头是握手（支持 RVTS 加密、RVTM 多路复用与 RVTP 兼容协议），
+// 之后按目标地址与分流策略在电脑上建立真实连接，双向搬运数据。
 package relay
 
 import (
@@ -45,6 +41,7 @@ type Server struct {
 	trace         atomic.Bool
 	udpDirect     bool
 	allowQUIC     bool
+	enableIPv6    bool
 	routeMode     string // "smart" | "proxy" | "direct"
 	directDomains map[string]struct{}
 	proxyDomains  map[string]struct{}
@@ -133,10 +130,12 @@ type Server struct {
 
 	// lnMu 保护 ln。Addr / Close 都可能从 Serve 之外的 goroutine 访问它。
 	// listenAddr 缓存在原子指针中，让热路径 isSelfTarget 无锁读取。
-	lnMu        sync.Mutex
-	ln          net.Listener
-	listenAddr  atomic.Pointer[net.TCPAddr]
-	blockedPort atomic.Int32
+	lnMu          sync.Mutex
+	ln            net.Listener
+	listenAddr    atomic.Pointer[net.TCPAddr]
+	blockedPort   atomic.Int32
+	blockLoopback atomic.Bool
+	streamSem     chan struct{}
 
 	activeStreams atomic.Int64
 	tcpActive     atomic.Int64
@@ -145,6 +144,18 @@ type Server struct {
 	bytesUp       atomic.Int64
 	bytesDown     atomic.Int64
 	failures      atomic.Int64
+
+	// failLogMu 保护高频 TCP 拨号失败日志的窗口限流状态，避免手机端 P2P/PCDN 探测刷爆日志。
+	failLogMu          sync.Mutex
+	failLogWindowStart time.Time
+	failLogWindowCount int
+	failLogSuppressed  int
+
+	// authLogMu 保护未认证/明文连接拒绝日志的窗口限流状态，避免手机端无密钥重连时刷爆日志。
+	authLogMu          sync.Mutex
+	authLogWindowStart time.Time
+	authLogWindowCount int
+	authLogSuppressed  int
 }
 
 type dnsFlight struct {
@@ -159,11 +170,16 @@ type Options struct {
 	Trace         bool
 	UDPDirect     bool
 	AllowQUIC     bool
+	EnableIPv6    bool
+	BlockLoopback bool
+	MaxStreams    int
 	RouteMode     string
 	DirectDomains string
 	ProxyDomains  string
 	Hub           *logs.Hub
 }
+
+const defaultMaxStreams = 2048
 
 type InternalState struct {
 	Upstream        string
@@ -174,6 +190,7 @@ type InternalState struct {
 	DoTPoolIdle     int
 	DNSCacheEntries int
 	AllowQUIC       bool
+	EnableIPv6      bool
 	Trace           bool
 	ActiveStreams   int64
 	TotalStreams    int64
@@ -184,6 +201,10 @@ func NewServerWithOptions(opt Options) *Server {
 	rm := strings.TrimSpace(strings.ToLower(opt.RouteMode))
 	if rm != "proxy" && rm != "direct" {
 		rm = "smart"
+	}
+	maxStreams := opt.MaxStreams
+	if maxStreams <= 0 {
+		maxStreams = defaultMaxStreams
 	}
 	s := &Server{
 		dialer: net.Dialer{
@@ -197,6 +218,7 @@ func NewServerWithOptions(opt Options) *Server {
 		verbose:       opt.Verbose,
 		udpDirect:     opt.UDPDirect,
 		allowQUIC:     opt.AllowQUIC,
+		enableIPv6:    opt.EnableIPv6,
 		routeMode:     rm,
 		directDomains: parseDomainSuffixSet(opt.DirectDomains),
 		proxyDomains:  parseDomainSuffixSet(opt.ProxyDomains),
@@ -205,8 +227,10 @@ func NewServerWithOptions(opt Options) *Server {
 		dnsCache:      newDNSCache(),
 		dnsInFlight:   make(map[string]*dnsFlight),
 		domesticIPs:   make(map[[4]byte]time.Time),
+		streamSem:     make(chan struct{}, maxStreams),
 	}
 	s.trace.Store(opt.Trace)
+	s.blockLoopback.Store(opt.BlockLoopback)
 	s.plainDNSServers = buildDNSServers(opt.UpstreamDNS)
 	s.plainDNSTargets = make([]string, len(s.plainDNSServers))
 	for i, srv := range s.plainDNSServers {
@@ -303,6 +327,11 @@ func (s *Server) SetBlockedPort(port int) {
 	}
 }
 
+// SetBlockLoopback 开启后禁止隧道连接访问宿主机任意回环地址（127.0.0.0/8, ::1），防本机 SSRF。
+func (s *Server) SetBlockLoopback(on bool) {
+	s.blockLoopback.Store(on)
+}
+
 func (s *Server) logf(format string, args ...any) {
 	if s.hub != nil {
 		s.hub.Info(format, args...)
@@ -312,6 +341,84 @@ func (s *Server) logf(format string, args ...any) {
 func (s *Server) warnf(format string, args ...any) {
 	if s.hub != nil {
 		s.hub.Warn(format, args...)
+	}
+}
+
+const (
+	tcpFailLogWindow = 10 * time.Second
+	tcpFailLogBurst  = 3
+)
+
+// logTCPDialFailure 记录 TCP 拨号失败，并对非 Trace 模式做 10 秒窗口限流汇总，
+// 防止手机端 P2P/PCDN 批量探测不可达节点时把日志刷满。
+func (s *Server) logTCPDialFailure(target string, err error) {
+	if !s.verbose || s.hub == nil {
+		return
+	}
+	if s.trace.Load() {
+		s.logf("TCP %s 连接失败: %v", target, err)
+		return
+	}
+
+	now := time.Now()
+	s.failLogMu.Lock()
+	var suppressed int
+	if s.failLogWindowStart.IsZero() || now.Sub(s.failLogWindowStart) >= tcpFailLogWindow {
+		suppressed = s.failLogSuppressed
+		s.failLogWindowStart = now
+		s.failLogWindowCount = 0
+		s.failLogSuppressed = 0
+	}
+	emit := s.failLogWindowCount < tcpFailLogBurst
+	if emit {
+		s.failLogWindowCount++
+	} else {
+		s.failLogSuppressed++
+	}
+	s.failLogMu.Unlock()
+
+	if suppressed > 0 {
+		s.logf("最近 %s 内另有 %d 次 TCP 连接失败已折叠（多为不可达节点或未接上游代理，开启 Trace 可查看明细）",
+			tcpFailLogWindow, suppressed)
+	}
+	if emit {
+		s.logf("TCP %s 连接失败: %v", target, err)
+	}
+}
+
+// logAuthReject 记录未认证/明文连接被拒日志，并做 10 秒窗口限流折叠，
+// 防止手机端以无密钥或旧版明文模式重连时在数秒内刷出数百条重复日志。
+func (s *Server) logAuthReject(kind string, remote net.Addr, err error) {
+	if !s.verbose || s.hub == nil {
+		return
+	}
+	now := time.Now()
+	s.authLogMu.Lock()
+	var suppressed int
+	if s.authLogWindowStart.IsZero() || now.Sub(s.authLogWindowStart) >= tcpFailLogWindow {
+		suppressed = s.authLogSuppressed
+		s.authLogWindowStart = now
+		s.authLogWindowCount = 0
+		s.authLogSuppressed = 0
+	}
+	emit := s.authLogWindowCount < tcpFailLogBurst
+	firstInWindow := s.authLogWindowCount == 0
+	if emit {
+		s.authLogWindowCount++
+	} else {
+		s.authLogSuppressed++
+	}
+	s.authLogMu.Unlock()
+
+	if suppressed > 0 {
+		s.warnf("最近 %s 内另有 %d 次未认证隧道连接被拒已折叠", tcpFailLogWindow, suppressed)
+	}
+	if emit {
+		if firstInWindow {
+			s.warnf("%s %s: %v（若刚在手机端手动重连，请在电脑端重新点击开启共享，或确认手机端 APK 已更新）", kind, remote, err)
+		} else {
+			s.logf("%s %s: %v", kind, remote, err)
+		}
 	}
 }
 
@@ -409,7 +516,7 @@ func (s *Server) SnapshotState() InternalState {
 	dotAddr := s.dotAddr
 	s.mu.RUnlock()
 	return InternalState{
-		Upstream:        upstream,
+		Upstream:        SanitizeUpstreamAddr(upstream),
 		RouteMode:       s.routeMode,
 		UDPMode:         s.UDPMode(),
 		ProxyFailStreak: s.proxyFailStreak.Load(),
@@ -417,6 +524,7 @@ func (s *Server) SnapshotState() InternalState {
 		DoTPoolIdle:     len(s.dotPool),
 		DNSCacheEntries: s.dnsCache.len(),
 		AllowQUIC:       s.allowQUIC,
+		EnableIPv6:      s.enableIPv6,
 		Trace:           s.trace.Load(),
 		ActiveStreams:   s.activeStreams.Load(),
 		TotalStreams:    s.totalStreams.Load(),

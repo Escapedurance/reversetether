@@ -140,13 +140,22 @@ jobs:
             exit 1
           fi
           export ANDROID_NDK_HOME="${NDK_DIR}"
+          export CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
           export PATH="$(go env GOPATH)/bin:${PATH}"
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
+          MOBILE_VER="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
+          go install "golang.org/x/mobile/cmd/gomobile@${MOBILE_VER}"
+          go install "golang.org/x/mobile/cmd/gobind@${MOBILE_VER}"
           gomobile init
           mkdir -p android/app/libs
-          gomobile bind -target=android/arm64 -androidapi 26 -o android/app/libs/core.aar ./core
+          gomobile bind -target=android/arm64 -androidapi 26 -javapkg=com.rvt -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" -o android/app/libs/core.aar ./core
 
-      - name: 编译 Debug APK
+      - name: 接受 Android SDK 许可并编译 Debug APK
         working-directory: mobile/android
-        run: gradle assembleDebug --no-daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(command -v sdkmanager || echo "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")"
+          if [ -x "${SDKMANAGER}" ]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+          fi
+          gradle assembleDebug --no-daemon

@@ -3,9 +3,11 @@ package relay
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,7 +105,7 @@ func (s *Server) dropUpstream(addr string, cause error) bool {
 	s.proxyFailStreak.Store(0)
 
 	s.warnf("连续 %d 次连不上上游代理 %s（%v），已临时退回直连：国内站点恢复，境外站点要等代理恢复"+
-		"（每 30 秒复查，起来了会自动接上）", proxyFailLimit, addr, cause)
+		"（每 30 秒复查，起来了会自动接上）", proxyFailLimit, SanitizeUpstreamAddr(addr), cause)
 	if hadDoT {
 		s.warnf("DoT 随之关闭（没有代理时连不上 8.8.8.8:853），DNS 暂时走本地")
 	}
@@ -186,7 +188,7 @@ func (s *Server) dotEnabled() bool {
 	return s.dotAddr != ""
 }
 
-// dial 建立到目标的连接；配置了上游代理就穿过它。
+// dial 建立到目标的连接；配置了上游代理就穿过它（支持 HTTP CONNECT 与 SOCKS5，含可选用户名密码鉴权）。
 func (s *Server) dial(target string) (net.Conn, error) {
 	// 取一次快照：同一条连接里不能前半程走直连、后半程走代理。
 	up := s.Upstream()
@@ -199,15 +201,25 @@ func (s *Server) dial(target string) (net.Conn, error) {
 		return conn, nil
 	}
 
-	conn, err := s.dialer.Dial("tcp", up)
+	spec, err := ParseUpstreamAddr(up)
+	if err != nil || spec.HostPort == "" {
+		spec = UpstreamSpec{Scheme: "http", HostPort: up}
+	}
+
+	if spec.Scheme == "socks5" {
+		return s.dialSOCKS5TCP(spec, target)
+	}
+
+	conn, err := s.dialer.Dial("tcp", spec.HostPort)
 	if err != nil {
 		// 代理进程没了：这是「代理挂了」最干净的信号。
 		s.noteProxyFailure(err)
-		return nil, fmt.Errorf("连接上游代理 %s 失败: %w", up, err)
+		return nil, fmt.Errorf("连接上游代理 %s 失败: %w", spec.Display(), err)
 	}
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 
-	if _, err := io.WriteString(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
+	req := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n" + spec.ProxyAuthHeader() + "\r\n"
+	if _, err := io.WriteString(conn, req); err != nil {
 		conn.Close()
 		s.noteProxyFailure(err)
 		return nil, err
@@ -270,6 +282,74 @@ func (s *Server) dial(target string) (net.Conn, error) {
 		return conn, nil
 	}
 	return &bufferedConn{Conn: conn, left: leftover}, nil
+}
+
+// dialSOCKS5TCP 通过上游 SOCKS5 代理建立 TCP CONNECT 隧道（支持无认证与 RFC 1929 用户名密码认证）。
+func (s *Server) dialSOCKS5TCP(spec UpstreamSpec, target string) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return nil, fmt.Errorf("非法目标 %q: %w", target, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("非法目标端口 %q", portStr)
+	}
+
+	conn, err := s.dialer.Dial("tcp", spec.HostPort)
+	if err != nil {
+		s.noteProxyFailure(err)
+		return nil, fmt.Errorf("连接上游 SOCKS5 代理 %s 失败: %w", spec.Display(), err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+
+	if err := socks5Handshake(conn, spec); err != nil {
+		conn.Close()
+		s.noteProxyFailure(err)
+		return nil, err
+	}
+
+	req := make([]byte, 0, 7+len(host))
+	req = append(req, 0x05, 0x01, 0x00) // VER=5, CMD=CONNECT, RSV=0
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			req = append(req, socksAtypIPv4)
+			req = append(req, v4...)
+		} else {
+			req = append(req, socksAtypIPv6)
+			req = append(req, ip.To16()...)
+		}
+	} else {
+		if len(host) > 255 {
+			conn.Close()
+			return nil, fmt.Errorf("目标域名过长: %q", host)
+		}
+		req = append(req, socksAtypDomain, byte(len(host)))
+		req = append(req, host...)
+	}
+	var portBuf [2]byte
+	binary.BigEndian.PutUint16(portBuf[:], uint16(port))
+	req = append(req, portBuf[:]...)
+
+	if _, err := conn.Write(req); err != nil {
+		conn.Close()
+		s.noteProxyFailure(err)
+		return nil, err
+	}
+	rep, err := readSOCKSReply(conn)
+	if err != nil {
+		conn.Close()
+		s.noteProxyFailure(err)
+		return nil, err
+	}
+	if rep.rep != 0x00 {
+		conn.Close()
+		s.noteProxySuccess()
+		return nil, fmt.Errorf("上游 SOCKS5 代理拒绝 %s（rep=%d）", target, rep.rep)
+	}
+	s.noteProxySuccess()
+	_ = conn.SetDeadline(time.Time{})
+	tuneConn(conn)
+	return conn, nil
 }
 
 // isHTTP200Status 严格校验 HTTP CONNECT 响应状态行是否为 200。

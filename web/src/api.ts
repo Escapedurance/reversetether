@@ -10,6 +10,7 @@ import type {
   HotspotStatus,
   LogEntry,
   RouterSecurityConfig,
+  RulesStatus,
   StartRequest,
   State,
   StopRequest,
@@ -71,6 +72,7 @@ async function jsonFetch<T>(
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     res = await fetch(`${API_BASE}${path}`, {
+      credentials: 'same-origin',
       ...init,
       signal: init?.signal ?? controller.signal,
       headers: {
@@ -136,6 +138,12 @@ export function fetchDevices(): Promise<DeviceInfo[]> {
   return jsonFetch<DeviceInfo[]>('/devices');
 }
 
+export async function fetchDevicePackages(serial?: string): Promise<string[]> {
+  const q = serial ? `?serial=${encodeURIComponent(serial)}` : '';
+  const resp = await jsonFetch<{ packages?: string[] }>(`/device/packages${q}`);
+  return Array.isArray(resp?.packages) ? resp.packages : [];
+}
+
 export function fetchLogs(since?: string): Promise<LogEntry[]> {
   const q = since ? `?since=${encodeURIComponent(since)}` : '';
   return jsonFetch<LogEntry[]>(`/logs${q}`);
@@ -154,6 +162,28 @@ export function runDiagnose(): Promise<DiagnoseReport> {
     },
     LONG_TIMEOUT_MS,
   );
+}
+
+export function fetchRulesStatus(): Promise<RulesStatus> {
+  return jsonFetch<RulesStatus>('/rules/status');
+}
+
+export function updateOnlineRules(): Promise<RulesStatus> {
+  return jsonFetch<RulesStatus>(
+    '/rules/update',
+    {
+      method: 'POST',
+      body: '{}',
+    },
+    LONG_TIMEOUT_MS,
+  );
+}
+
+export function resetOnlineRules(): Promise<RulesStatus> {
+  return jsonFetch<RulesStatus>('/rules/reset', {
+    method: 'POST',
+    body: '{}',
+  });
 }
 
 export function start(req: StartRequest): Promise<ApiResponse> {

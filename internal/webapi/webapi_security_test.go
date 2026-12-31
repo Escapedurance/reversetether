@@ -174,4 +174,33 @@ func TestSessionTokenAuth(t *testing.T) {
 	if rCookie.StatusCode != http.StatusOK {
 		t.Errorf("正确 Cookie 状态码 = %d, 期望 200", rCookie.StatusCode)
 	}
+
+	// 7. 带 ?token= 访问首页应种下 HttpOnly/SameSite=Strict Cookie 并 302 剥离 URL 令牌
+	noRedirectClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	rBoot, err := noRedirectClient.Get(srv.URL + "/?token=" + token + "&tab=logs")
+	if err != nil {
+		t.Fatalf("bootstrap 请求失败: %v", err)
+	}
+	rBoot.Body.Close()
+	if rBoot.StatusCode != http.StatusFound {
+		t.Fatalf("带 token 访问首页状态码 = %d, 期望 302", rBoot.StatusCode)
+	}
+	loc := rBoot.Header.Get("Location")
+	if strings.Contains(loc, "token=") || loc != "/?tab=logs" {
+		t.Errorf("重定向 Location = %q, 期望 /?tab=logs 且不含 token", loc)
+	}
+	var gotCookie *http.Cookie
+	for _, c := range rBoot.Cookies() {
+		if c.Name == authCookieName {
+			gotCookie = c
+			break
+		}
+	}
+	if gotCookie == nil || !gotCookie.HttpOnly || gotCookie.SameSite != http.SameSiteStrictMode || gotCookie.Value != token {
+		t.Errorf("种下的鉴权 Cookie 不符合预期: %+v", gotCookie)
+	}
 }

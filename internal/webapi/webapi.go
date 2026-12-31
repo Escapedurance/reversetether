@@ -24,6 +24,7 @@ import (
 	"github.com/Escapedurance/reversetether/internal/api"
 	"github.com/Escapedurance/reversetether/internal/app"
 	"github.com/Escapedurance/reversetether/internal/logs"
+	"github.com/Escapedurance/reversetether/internal/relay"
 )
 
 const authCookieName = "rvt_token"
@@ -101,11 +102,15 @@ func New(mgr *app.Manager, assets fs.FS) *Server {
 	mux.HandleFunc("/api/stop", s.handleStop)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/devices", s.handleDevices)
+	mux.HandleFunc("/api/device/packages", s.handleDevicePackages)
 	mux.HandleFunc("/api/attachments/check", s.handleCheckAttachments)
 	mux.HandleFunc("/api/attachments/update", s.handleUpdateAttachments)
 	mux.HandleFunc("/api/logs", s.handleLogs)
 	mux.HandleFunc("/api/logs/clear", s.handleClearLogs)
 	mux.HandleFunc("/api/diagnose", s.handleDiagnose)
+	mux.HandleFunc("/api/rules/status", s.handleRulesStatus)
+	mux.HandleFunc("/api/rules/update", s.handleRulesUpdate)
+	mux.HandleFunc("/api/rules/reset", s.handleRulesReset)
 	mux.HandleFunc("/api/autostart", s.handleAutoStart)
 	mux.HandleFunc("/api/hotspot", s.handleHotspot)
 	mux.HandleFunc("/api/hotspot/config", s.handleHotspotConfig)
@@ -198,8 +203,8 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// 非 API 静态页面：若 URL 带有合法 ?token=...，自动种下 HttpOnly Cookie，
-		// 让后续 EventSource (/api/events) 无缝鉴权。
+		// 非 API 静态页面：若 URL 带有合法 ?token=...，种下 HttpOnly Cookie 并立即 302
+		// 重定向至剥离 token 的干净路径，避免令牌残留在浏览器历史、Referer 或前端 JS 存储中。
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
 			if q := r.URL.Query().Get("token"); q != "" && tokenEqual(q, expected) {
 				http.SetCookie(w, &http.Cookie{
@@ -209,6 +214,12 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 					HttpOnly: true,
 					SameSite: http.SameSiteStrictMode,
 				})
+				cleanURL := *r.URL
+				qv := cleanURL.Query()
+				qv.Del("token")
+				cleanURL.RawQuery = qv.Encode()
+				http.Redirect(w, r, cleanURL.RequestURI(), http.StatusFound)
+				return
 			}
 			next.ServeHTTP(w, r)
 			return
@@ -316,7 +327,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	writeOK(w)
 }
 
-// handleStop 停止共享。
+// handleStop 停止共享（指定 serial 时仅停该设备，否则停全部会话）。
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
@@ -324,7 +335,11 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.StopRequest
 	_ = decodeBody(w, r, &req)
-	if err := s.mgr.Stop(); err != nil {
+	if err := validateSerialInput(req.Serial); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.mgr.StopSerial(req.Serial); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -364,6 +379,25 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.mgr.ForceRefreshDevices())
+}
+
+// handleDevicePackages 返回指定设备上已安装的第三方应用包名列表（供分应用排除勾选）。
+func (s *Server) handleDevicePackages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	serial := strings.TrimSpace(r.URL.Query().Get("serial"))
+	if err := validateSerialInput(serial); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	pkgs, err := s.mgr.ListPackages(serial)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"packages": pkgs})
 }
 
 func (s *Server) handleCheckAttachments(w http.ResponseWriter, r *http.Request) {
@@ -425,13 +459,8 @@ func validateRoutingInput(mode api.RouteMode, proxyAddr string) error {
 	}
 	p := strings.TrimSpace(proxyAddr)
 	if p != "" {
-		host, portStr, err := net.SplitHostPort(p)
-		if err != nil || strings.TrimSpace(host) == "" {
-			return fmt.Errorf("上游代理地址格式应为 host:port（如 127.0.0.1:7890）")
-		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil || port < 1 || port > 65535 {
-			return fmt.Errorf("上游代理端口需在 1 至 65535 之间")
+		if _, err := relay.ParseUpstreamAddr(p); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -454,6 +483,45 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.mgr.Diagnose())
+}
+
+// handleRulesStatus 返回当前中继分流规则库统计状态。
+func (s *Server) handleRulesStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.mgr.RulesStatus())
+}
+
+// handleRulesUpdate 在线拉取最新开源中国大陆分流规则并热生效。
+func (s *Server) handleRulesUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	st, err := s.mgr.UpdateRules(ctx)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// handleRulesReset 清除外部缓存并恢复内置分流规则。
+func (s *Server) handleRulesReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("不支持的方法 %s", r.Method))
+		return
+	}
+	st, err := s.mgr.ResetRules()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // handleLogs 返回历史日志。since 为空时返回全部。

@@ -41,6 +41,8 @@ type DeviceInfo struct {
 	Android string `json:"android"`
 	ABI     string `json:"abi"`
 	Ready   bool   `json:"ready"`
+	Running bool   `json:"running,omitempty"`
+	Port    int    `json:"port,omitempty"`
 }
 
 // Stats 是流量与会话统计。
@@ -68,6 +70,8 @@ type Config struct {
 	ProxyAddr     string    `json:"proxyAddr,omitempty"`
 	UDPDirect     bool      `json:"udpDirect,omitempty"`
 	AllowQUIC     bool      `json:"allowQUIC,omitempty"`
+	EnableIPv6    bool      `json:"enableIPv6,omitempty"`
+	BypassApps    string    `json:"bypassApps,omitempty"`
 	DirectDomains string    `json:"directDomains,omitempty"`
 	ProxyDomains  string    `json:"proxyDomains,omitempty"`
 	AutoConnect   bool      `json:"autoConnect,omitempty"`
@@ -82,6 +86,7 @@ type RelayStatus struct {
 	DoTEnabled bool      `json:"dotEnabled"`
 	DoTAddr    string    `json:"dotAddr,omitempty"`
 	AllowQUIC  bool      `json:"allowQUIC"`
+	EnableIPv6 bool      `json:"enableIPv6,omitempty"`
 	Trace      bool      `json:"trace"`
 }
 
@@ -101,19 +106,29 @@ type DiagnoseReport struct {
 	Items     []DiagnoseItem `json:"items"`
 }
 
+// RulesStatus 描述当前中继生效的中国大陆分流规则库状态（内置或外部在线更新）。
+type RulesStatus struct {
+	UsingExternal bool      `json:"usingExternal"`
+	DomainCount   int       `json:"domainCount"`
+	CIDRCount     int       `json:"cidrCount"`
+	UpdatedAt     time.Time `json:"updatedAt,omitempty"`
+	Source        string    `json:"source"`
+}
+
 // State 是界面渲染所需的全部状态。
 type State struct {
-	Running    bool         `json:"running"`
-	Mode       Mode         `json:"mode"`
-	Available  []ModeInfo   `json:"available"`
-	Device     *DeviceInfo  `json:"device"`
-	Devices    []DeviceInfo `json:"devices"`
-	Config     Config       `json:"config"`
-	Stats      Stats        `json:"stats"`
-	UptimeSecs int64        `json:"uptimeSecs"`
-	LastError  string       `json:"lastError"`
-	Version    string       `json:"version"`
-	ServerTime time.Time    `json:"serverTime"`
+	Running     bool         `json:"running"`
+	ActiveCount int          `json:"activeCount,omitempty"`
+	Mode        Mode         `json:"mode"`
+	Available   []ModeInfo   `json:"available"`
+	Device      *DeviceInfo  `json:"device"`
+	Devices     []DeviceInfo `json:"devices"`
+	Config      Config       `json:"config"`
+	Stats       Stats        `json:"stats"`
+	UptimeSecs  int64        `json:"uptimeSecs"`
+	LastError   string       `json:"lastError"`
+	Version     string       `json:"version"`
+	ServerTime  time.Time    `json:"serverTime"`
 
 	// AutoStart 表示当前用户的开机自启项是否已启用。
 	AutoStart bool `json:"autoStart"`
@@ -208,15 +223,18 @@ type StartRequest struct {
 	ProxyAddr     string    `json:"proxyAddr,omitempty"`
 	UDPDirect     bool      `json:"udpDirect,omitempty"`
 	AllowQUIC     bool      `json:"allowQUIC,omitempty"`
+	EnableIPv6    bool      `json:"enableIPv6,omitempty"`
+	BypassApps    string    `json:"bypassApps,omitempty"`
 	DirectDomains string    `json:"directDomains,omitempty"`
 	ProxyDomains  string    `json:"proxyDomains,omitempty"`
 	AutoConnect   bool      `json:"autoConnect,omitempty"`
 	Trace         bool      `json:"trace,omitempty"`
 }
 
-// StopRequest 是停止请求体。
+// StopRequest 是停止请求体。Serial 为空时停止全部会话，非空时仅停止指定设备。
 type StopRequest struct {
-	Mode Mode `json:"mode"`
+	Mode   Mode   `json:"mode"`
+	Serial string `json:"serial,omitempty"`
 }
 
 // AutoStartRequest 是开机自启开关的请求体。
@@ -235,6 +253,8 @@ type ConfigRequest struct {
 	ProxyAddr     string    `json:"proxyAddr,omitempty"`
 	UDPDirect     bool      `json:"udpDirect,omitempty"`
 	AllowQUIC     bool      `json:"allowQUIC,omitempty"`
+	EnableIPv6    bool      `json:"enableIPv6,omitempty"`
+	BypassApps    string    `json:"bypassApps,omitempty"`
 	DirectDomains string    `json:"directDomains,omitempty"`
 	ProxyDomains  string    `json:"proxyDomains,omitempty"`
 	AutoConnect   bool      `json:"autoConnect,omitempty"`

@@ -13,6 +13,15 @@ import {
   validate,
 } from '../src/components/hotspot/helpers';
 import { buildWifiQrPayload, encodeQR } from '../src/utils/qrcode';
+import { buildAgentMcpPrompt } from '../src/utils/agentPrompt';
+import { diagnoseErrorTip } from '../src/utils/errorTips';
+import {
+  applyAddDomainRules,
+  normalizeDomainRule,
+  parseDomainRules,
+  removeDomainRule,
+  toggleRuleDirection,
+} from '../src/utils/routingRules';
 
 test('formatBytes handles zero, invalid, and unit boundaries', () => {
   assert.equal(formatBytes(0), '0 B');
@@ -109,4 +118,56 @@ test('encodeQR produces valid square matrix with finder patterns', () => {
     assert.equal(qr.modules[i][0], true);
     assert.equal(qr.modules[i][6], true);
   }
+});
+
+test('buildAgentMcpPrompt includes normalized origin and key endpoints', () => {
+  const prompt = buildAgentMcpPrompt('http://127.0.0.1:8787///');
+  assert.match(prompt, /http:\/\/127\.0\.0\.1:8787\/api\/state/);
+  assert.doesNotMatch(prompt, /8787\/\/api/);
+  assert.match(prompt, /X-RVT-Token/);
+  assert.match(prompt, /MCP/);
+});
+
+test('diagnoseErrorTip matches common ROM and ADB connection errors', () => {
+  assert.equal(diagnoseErrorTip(''), null);
+  assert.equal(diagnoseErrorTip('everything ok'), null);
+
+  const restricted = diagnoseErrorTip('Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]');
+  assert.ok(restricted !== null);
+  assert.match(restricted.title, /USB 自动安装/);
+  assert.ok(restricted.steps.length >= 2);
+
+  const unauth = diagnoseErrorTip('error: device unauthorized');
+  assert.ok(unauth !== null);
+  assert.match(unauth.title, /USB 调试/);
+
+  const offline = diagnoseErrorTip('adb: device offline');
+  assert.ok(offline !== null);
+  assert.match(offline.title, /离线/);
+
+  const vpn = diagnoseErrorTip('VPN permission denied by user');
+  assert.ok(vpn !== null);
+  assert.match(vpn.title, /VPN/);
+});
+
+test('routingRules normalizes, deduplicates, adds, switches, and removes domain rules', () => {
+  assert.equal(normalizeDomainRule('https://OpenAI.com/v1/chat?a=1'), 'openai.com');
+  assert.equal(normalizeDomainRule('*.GitHub.com:443'), 'github.com');
+  assert.equal(normalizeDomainRule('invalid_no_dot'), '');
+
+  assert.deepEqual(
+    parseDomainRules('openai.com, https://github.com/org\nOPENAI.COM；bad'),
+    ['openai.com', 'github.com'],
+  );
+
+  const added = applyAddDomainRules('openai.com, qq.com', '', 'https://openai.com, claude.ai', 'proxy');
+  assert.equal(added.directDomains, 'qq.com');
+  assert.equal(added.proxyDomains, 'openai.com, claude.ai');
+  assert.equal(added.added, 2);
+
+  const switched = toggleRuleDirection(added.directDomains, added.proxyDomains, 'claude.ai', 'proxy');
+  assert.equal(switched.directDomains, 'qq.com, claude.ai');
+  assert.equal(switched.proxyDomains, 'openai.com');
+
+  assert.equal(removeDomainRule(switched.directDomains, 'qq.com'), 'claude.ai');
 });

@@ -229,10 +229,13 @@ func TestResolveDNSBlocksHTTPSAndSVCBWhenQUICDisabled(t *testing.T) {
 		}
 	}
 
-	if shouldReturnNoData(dnsTestQuery("play.googleapis.com", dnsTypeHTTPS), true) {
+	if shouldReturnNoData(dnsTestQuery("play.googleapis.com", dnsTypeHTTPS), true, false) {
 		t.Error("允许 QUIC 时不应拦截 HTTPS(65) 记录")
 	}
-	if !shouldReturnNoData(dnsTestQuery("play.googleapis.com", dnsTypeAAAA), true) {
-		t.Error("允许 QUIC 时仍应拦截 AAAA(28) 记录")
+	if !shouldReturnNoData(dnsTestQuery("play.googleapis.com", dnsTypeAAAA), true, false) {
+		t.Error("允许 QUIC 但未开 IPv6 时仍应拦截 AAAA(28) 记录")
+	}
+	if shouldReturnNoData(dnsTestQuery("play.googleapis.com", dnsTypeAAAA), true, true) {
+		t.Error("开启 IPv6 时应放行 AAAA(28) 记录")
 	}
 }

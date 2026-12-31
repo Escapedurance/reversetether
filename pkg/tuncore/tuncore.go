@@ -253,10 +253,12 @@ type Forwarder struct {
 	authOnce sync.Once
 	authAEAD cipher.AEAD
 
-	muxMu     sync.Mutex
-	muxPool   [2]*protocol.MuxSession
-	muxClosed bool
-	muxIdx    atomic.Uint32
+	muxMu            sync.Mutex
+	muxPool          [2]*protocol.MuxSession
+	muxClosed        bool
+	muxCooldownUntil time.Time
+	muxLastErr       error
+	muxIdx           atomic.Uint32
 }
 
 // Close 关闭所有常驻多路复用连接（用于隧道停止时清理资源）。
@@ -274,33 +276,60 @@ func (f *Forwarder) Close() {
 	}
 }
 
-func (f *Forwarder) openMuxStream() (net.Conn, error) {
+func (f *Forwarder) openMuxStream() (net.Conn, bool, error) {
 	slot := int(f.muxIdx.Add(1)-1) % len(f.muxPool)
+	trunkEncrypted := len(f.AuthKey) == protocol.KeySize
 
 	for attempt := 0; attempt < 2; attempt++ {
 		f.muxMu.Lock()
 		if f.muxClosed {
 			f.muxMu.Unlock()
-			return nil, protocol.ErrMuxClosed
+			return nil, false, protocol.ErrMuxClosed
 		}
 		sess := f.muxPool[slot]
 		if sess == nil || sess.IsClosed() {
+			if now := time.Now(); now.Before(f.muxCooldownUntil) {
+				lastErr := f.muxLastErr
+				f.muxMu.Unlock()
+				if lastErr != nil {
+					return nil, false, lastErr
+				}
+				return nil, false, protocol.ErrMuxClosed
+			}
 			f.muxMu.Unlock()
 			raw, err := f.Dialer.Dial("tcp", f.RelayAddr)
 			if err != nil {
-				return nil, err
+				f.setMuxCooldown(err)
+				return nil, false, err
 			}
 			tuneTunnelConn(raw)
-			newSess, err := protocol.NewClientMux(raw)
+			trunkConn := raw
+			if trunkEncrypted {
+				_ = raw.SetDeadline(time.Now().Add(10 * time.Second))
+				muxHdr := protocol.NewHeader(protocol.ProtoMux, net.IPv4zero, 0)
+				secConn, st, hsErr := protocol.ClientSecureHandshakeWithAEAD(raw, f.AuthKey, f.pskAEAD(), muxHdr)
+				if hsErr != nil || st != protocol.StatusOK {
+					_ = raw.Close()
+					if hsErr == nil {
+						hsErr = protocol.ErrAuthFailed
+					}
+					f.setMuxCooldown(hsErr)
+					return nil, false, hsErr
+				}
+				_ = secConn.SetDeadline(time.Time{})
+				trunkConn = secConn
+			}
+			newSess, err := protocol.NewClientMux(trunkConn)
 			if err != nil {
-				_ = raw.Close()
-				return nil, err
+				_ = trunkConn.Close()
+				f.setMuxCooldown(err)
+				return nil, false, err
 			}
 			f.muxMu.Lock()
 			if f.muxClosed {
 				f.muxMu.Unlock()
 				_ = newSess.Close()
-				return nil, protocol.ErrMuxClosed
+				return nil, false, protocol.ErrMuxClosed
 			}
 			if cur := f.muxPool[slot]; cur != nil && !cur.IsClosed() {
 				// 并发拨号时已有其他 goroutine 建好新会话，复用已有的并关掉多余连接。
@@ -309,6 +338,8 @@ func (f *Forwarder) openMuxStream() (net.Conn, error) {
 				_ = newSess.Close()
 			} else {
 				f.muxPool[slot] = newSess
+				f.muxCooldownUntil = time.Time{}
+				f.muxLastErr = nil
 				sess = newSess
 				f.muxMu.Unlock()
 			}
@@ -318,7 +349,7 @@ func (f *Forwarder) openMuxStream() (net.Conn, error) {
 
 		st, err := sess.OpenStream()
 		if err == nil {
-			return st, nil
+			return st, trunkEncrypted, nil
 		}
 		_ = sess.Close()
 		f.muxMu.Lock()
@@ -327,7 +358,15 @@ func (f *Forwarder) openMuxStream() (net.Conn, error) {
 		}
 		f.muxMu.Unlock()
 	}
-	return nil, protocol.ErrMuxClosed
+	return nil, false, protocol.ErrMuxClosed
+}
+
+// setMuxCooldown 在多路复用主干建连/认证失败后设置短暂退避窗口，避免高并发流瞬间打爆中继监听端口。
+func (f *Forwarder) setMuxCooldown(err error) {
+	f.muxMu.Lock()
+	f.muxCooldownUntil = time.Now().Add(500 * time.Millisecond)
+	f.muxLastErr = err
+	f.muxMu.Unlock()
 }
 
 func (f *Forwarder) pskAEAD() cipher.AEAD {
@@ -470,11 +509,12 @@ func (f *Forwarder) ServeUDP(client *gonet.UDPConn, id stack.TransportEndpointID
 // DialTunnel 建立一条隧道连接并完成握手。
 func (f *Forwarder) DialTunnel(hdr protocol.Header) (net.Conn, error) {
 	var (
-		conn net.Conn
-		err  error
+		conn           net.Conn
+		trunkEncrypted bool
+		err            error
 	)
 	if f.UseMux {
-		conn, err = f.openMuxStream()
+		conn, trunkEncrypted, err = f.openMuxStream()
 	} else {
 		conn, err = f.Dialer.Dial("tcp", f.RelayAddr)
 		if err == nil {
@@ -490,7 +530,7 @@ func (f *Forwarder) DialTunnel(hdr protocol.Header) (net.Conn, error) {
 	}
 
 	var status byte
-	if len(f.AuthKey) == protocol.KeySize {
+	if !trunkEncrypted && len(f.AuthKey) == protocol.KeySize {
 		secConn, st, err := protocol.ClientSecureHandshakeWithAEAD(conn, f.AuthKey, f.pskAEAD(), hdr)
 		if err != nil {
 			conn.Close()

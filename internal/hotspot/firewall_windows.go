@@ -234,6 +234,7 @@ func SetClientBlocked(mac, ip string, blocked bool) error {
 		delete(ownedFWRules, inName)
 		delete(ownedFWRules, outName)
 	}
+	_ = saveFWLedger(defaultFWLedgerPath(), ownedFWRules)
 	fwMu.Unlock()
 	return nil
 }
@@ -276,6 +277,7 @@ func ensureInboundICMPAllow(tag, remoteAddrs string) error {
 	if err == nil {
 		fwMu.Lock()
 		ownedFWRules[ruleName] = true
+		_ = saveFWLedger(defaultFWLedgerPath(), ownedFWRules)
 		fwMu.Unlock()
 	}
 	return err
@@ -302,6 +304,7 @@ func removeInboundICMPAllow(tag string) error {
 	})
 	fwMu.Lock()
 	delete(ownedFWRules, ruleName)
+	_ = saveFWLedger(defaultFWLedgerPath(), ownedFWRules)
 	fwMu.Unlock()
 	return err
 }
@@ -343,6 +346,7 @@ func ensureInboundPortAllowScope(tag, proto string, port int, remoteAddrs string
 	if err == nil {
 		fwMu.Lock()
 		ownedFWRules[ruleName] = true
+		_ = saveFWLedger(defaultFWLedgerPath(), ownedFWRules)
 		fwMu.Unlock()
 	}
 	return err
@@ -369,19 +373,61 @@ func removeInboundPortAllow(tag, proto string, port int) error {
 	})
 	fwMu.Lock()
 	delete(ownedFWRules, ruleName)
+	_ = saveFWLedger(defaultFWLedgerPath(), ownedFWRules)
 	fwMu.Unlock()
 	return err
 }
 
+// ReconcileStaleFirewallRules 在管理员启动时幂等清理上次进程异常崩溃遗留的防火墙规则。
+func ReconcileStaleFirewallRules() {
+	if !IsAdmin() {
+		return
+	}
+	ledgerPath := defaultFWLedgerPath()
+	stale := loadFWLedger(ledgerPath)
+	if len(stale) == 0 {
+		return
+	}
+	_ = withCOM(func() error {
+		policy, err := coCreate(&clsidNetFwPolicy2, &iidNetFwPolicy2)
+		if err != nil {
+			return err
+		}
+		defer policy.release()
+		var rules *comObj
+		hr, _, _ := syscallN(policy.vtbl[18], uintptr(unsafe.Pointer(policy)), uintptr(unsafe.Pointer(&rules)))
+		if int32(hr) < 0 || rules == nil {
+			return nil
+		}
+		defer rules.release()
+		for _, n := range stale {
+			_ = removeFWRule(rules, n)
+		}
+		return nil
+	})
+	fwMu.Lock()
+	_ = saveFWLedger(ledgerPath, ownedFWRules)
+	fwMu.Unlock()
+}
+
 // CleanupFirewallRules 在程序退出时撤销所有由本进程创建的防火墙规则，不残留系统策略。
 func CleanupFirewallRules() {
+	ledgerPath := defaultFWLedgerPath()
 	fwMu.Lock()
-	names := make([]string, 0, len(ownedFWRules))
+	namesSet := make(map[string]bool, len(ownedFWRules))
 	for n := range ownedFWRules {
+		namesSet[n] = true
+	}
+	for _, n := range loadFWLedger(ledgerPath) {
+		namesSet[n] = true
+	}
+	names := make([]string, 0, len(namesSet))
+	for n := range namesSet {
 		names = append(names, n)
 	}
 	blockedClients = map[string]blockedRecord{}
 	ownedFWRules = map[string]bool{}
+	_ = saveFWLedger(ledgerPath, ownedFWRules)
 	fwMu.Unlock()
 
 	if len(names) == 0 || !IsAdmin() {

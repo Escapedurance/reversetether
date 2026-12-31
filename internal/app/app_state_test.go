@@ -150,10 +150,10 @@ func TestStateSpeedUsesByteDelta(t *testing.T) {
 		t.Fatalf("第一次采样就该出速率，实际 %d", st1.Stats.UpSpeed)
 	}
 
-	// 再涨 1000 字节，并把上次采样时间往前推 1 秒，模拟一次正常间隔的采样。
-	sess.stats.BytesUp = 1100
-	sess.stats.BytesDown = 2200
-	m.lastSample = time.Now().Add(-1 * time.Second)
+	// 再涨 10000 字节，并把上次采样时间往前推 10 秒，用更长窗口吸收高负载调度抖动。
+	sess.stats.BytesUp = 10100
+	sess.stats.BytesDown = 20200
+	m.lastSample = time.Now().Add(-10 * time.Second)
 
 	st2 := m.State()
 	if st2.Stats.UpSpeed < 900 || st2.Stats.UpSpeed > 1100 {

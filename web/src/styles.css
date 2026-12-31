@@ -187,6 +187,20 @@ textarea,
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.nav-left span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-item .tag,
+.nav-count {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .nav-left svg {
@@ -305,7 +319,8 @@ textarea,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin-bottom: 12px;
 }
 
@@ -315,6 +330,8 @@ textarea,
   font-weight: 700;
   color: var(--text);
   letter-spacing: -0.01em;
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .card-note {
@@ -325,7 +342,9 @@ textarea,
 .card-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
 }
 
 /* ==================== 主控 Hero 卡片 ==================== */
@@ -464,6 +483,8 @@ textarea,
 /* ==================== 按钮与分段切换 ==================== */
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 3px;
   gap: 3px;
   background: var(--surface);
@@ -485,6 +506,7 @@ textarea,
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
 }
@@ -615,6 +637,7 @@ textarea,
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tag-ok {
@@ -651,13 +674,13 @@ textarea,
 .alert-error {
   background: var(--bad-soft);
   border-color: var(--bad-border);
-  color: #991b1b;
+  color: var(--bad-text);
 }
 
 .alert-warn {
   background: var(--warn-soft);
   border-color: var(--warn-border);
-  color: #92400e;
+  color: var(--warn-text);
 }
 
 .alert-body {
@@ -728,6 +751,8 @@ textarea,
   font-family: inherit;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: color 0.14s var(--ease), background 0.14s var(--ease);
 }
@@ -862,6 +887,7 @@ textarea,
   font-size: 11px;
   color: var(--text-mute);
   line-height: 1.4;
+  word-break: break-word;
 }
 
 .notice {
@@ -1399,7 +1425,7 @@ textarea,
 
 .security-item {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
 }
 
@@ -1472,6 +1498,7 @@ textarea,
 .hotspot-mini-title-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
 }
 
@@ -1498,6 +1525,8 @@ textarea,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding-top: 8px;
   border-top: 1px solid var(--line-soft);
 }
@@ -1505,6 +1534,7 @@ textarea,
 .hotspot-mini-hint {
   font-size: 11.5px;
   color: var(--text-mute);
+  min-width: 0;
 }
 
 .hotspot-link-btn {
@@ -1516,6 +1546,8 @@ textarea,
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.16s var(--ease), color 0.16s var(--ease);
 }
@@ -1537,7 +1569,8 @@ textarea,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
+  flex-wrap: wrap;
+  gap: 14px 18px;
   padding: 18px 22px;
   border-radius: var(--radius-xl);
   background: var(--card);
@@ -1558,6 +1591,7 @@ textarea,
   display: flex;
   align-items: center;
   gap: 16px;
+  flex: 1 1 320px;
   min-width: 0;
 }
 
@@ -1702,8 +1736,11 @@ textarea,
 .ws-stage-right {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 10px;
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .ws-speed-pill {
@@ -1792,7 +1829,9 @@ textarea,
 .ws-head-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
 }
 
 /* 运行时三格遥测条 */
@@ -1897,6 +1936,7 @@ textarea,
 .ws-emoji-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   margin-top: 2px;
 }
@@ -2066,6 +2106,7 @@ textarea,
 .ws-client-sub {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: 11.5px;
   color: var(--text-mute);
@@ -2142,6 +2183,11 @@ textarea,
   gap: 8px;
 }
 
+.ws-pass-head > div {
+  flex: 1;
+  min-width: 0;
+}
+
 .ws-pass-eyebrow {
   display: block;
   font-size: 10px;
@@ -2155,7 +2201,6 @@ textarea,
   font-size: 16px;
   font-weight: 700;
   color: var(--text);
-  max-width: 196px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2211,6 +2256,8 @@ textarea,
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-mute);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .ws-pass-val-box {
@@ -2225,7 +2272,7 @@ textarea,
   font-weight: 600;
   color: var(--text);
   margin-right: 4px;
-  max-width: 146px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2365,6 +2412,7 @@ textarea,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 7px 9px;
   border-radius: 8px;
@@ -2494,7 +2542,8 @@ textarea,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
 .field-counter {
@@ -2550,13 +2599,16 @@ textarea,
   height: 15px;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1080px) {
   .ws-bento {
     grid-template-columns: minmax(0, 1fr);
   }
   .ws-stage {
     flex-direction: column;
     align-items: stretch;
+  }
+  .ws-stage-left {
+    flex: none;
   }
   .ws-stage-right {
     justify-content: flex-end;

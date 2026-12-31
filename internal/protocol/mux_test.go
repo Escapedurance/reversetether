@@ -162,6 +162,51 @@ func TestMuxReadDeadline(t *testing.T) {
 	}
 }
 
+func TestMuxRecvBufferOverflowClosesStream(t *testing.T) {
+	cli, srv := muxPair(t)
+	srvStreamCh := make(chan *MuxStream, 1)
+	go func() {
+		st, err := srv.AcceptStream()
+		if err == nil {
+			srvStreamCh <- st
+		}
+	}()
+
+	st, err := cli.OpenStream()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	srvSt := <-srvStreamCh
+	defer srvSt.Close()
+
+	// 绕过发送端流控，直接向服务端灌入超过 muxMaxRecvBuf 的数据帧，验证接收端触发保护关闭流。
+	chunk := make([]byte, muxMaxPayload)
+	frames := (muxMaxRecvBuf / muxMaxPayload) + 2
+	for i := 0; i < frames; i++ {
+		if err := cli.writeFrame(muxTypeData, st.id, chunk); err != nil {
+			break
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srvSt.rMu.Lock()
+		closed := srvSt.rClosed
+		buf := srvSt.rBuffered
+		srvSt.rMu.Unlock()
+		if closed {
+			if buf != 0 {
+				t.Fatalf("流关闭后 rBuffered 应归零，实际=%d", buf)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("超限灌包未触发 MuxStream 接收缓冲保护关闭")
+}
+
 func BenchmarkMuxStreamThroughput(b *testing.B) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

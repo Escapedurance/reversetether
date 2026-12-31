@@ -180,21 +180,36 @@ const devicesTimeout = 8 * time.Second
 // 所以这里给个短超时，超时就直接走强杀路径。
 const serverKillTimeout = 4 * time.Second
 
-// runMu 把本进程内所有 adb 命令串行化。
-//
-// 设备状态刷新、残留代理清理、链路健康检查、端口反转守护分属不同 goroutine，
-// 并发起来会在同一瞬间开出好几个 adb 客户端。部分机型（实测小米 15）
-// 的 ADB 通道扛不住，adb server 会直接崩掉，之后每次调用都要重新拉起
-// daemon —— 表现出来就是「设备时有时无、刚插上又找不到」。
-// 串行执行把并发度压到 1，代价是单条命令慢一点。
-var runMu sync.Mutex
+// runLocks 按设备序列号分片串行化 adb 命令：
+// 单台设备内部保持并发度 1（避免小米等机型 ADB 通道被并发命令压垮），
+// 多台设备同时共享时各自独立执行，互不阻塞。
+var (
+	runLocksMu sync.Mutex
+	runLocks   = map[string]*sync.Mutex{}
+)
+
+func lockForArgs(args []string) *sync.Mutex {
+	key := "__host__"
+	if len(args) >= 2 && args[0] == "-s" && args[1] != "" {
+		key = args[1]
+	}
+	runLocksMu.Lock()
+	mu, ok := runLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		runLocks[key] = mu
+	}
+	runLocksMu.Unlock()
+	return mu
+}
 
 // runWithTimeout 执行一条命令并在超时后强制结束。
 //
-// 所有 adb 调用都走这里，因此窗口隐藏和串行化只需要在这一处处理。
+// 所有 adb 调用都走这里，因此窗口隐藏和按设备串行化只需要在这一处处理。
 func runWithTimeout(path string, args []string, timeout time.Duration) (string, error) {
-	runMu.Lock()
-	defer runMu.Unlock()
+	mu := lockForArgs(args)
+	mu.Lock()
+	defer mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

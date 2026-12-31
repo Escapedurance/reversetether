@@ -1,30 +1,26 @@
-// Package app 是桌面应用的编排层：把设备检测、两种共享模式、
-// 运行状态与统计组织成界面可以直接消费的结构。
-//
-// 两种模式的差别只在"手机端怎么接入电脑"这一点上：
-//
-//   - proxy 模式：手机端什么都不装。电脑起 HTTP/SOCKS5 代理，
-//     用 adb reverse 把端口转给手机，再把手机系统全局代理指向它。
-//   - tunnel 模式：手机需已 root。设备端跑独立 ELF 建立 tun，
-//     IP 层全量转发到电脑中继。
+// Package app 是桌面应用的编排层：负责设备检测、App 模式（VpnService 全隧道）
+// 会话生命周期、上游代理探测、网络诊断与运行状态统计。
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Escapedurance/reversetether/internal/adb"
 	"github.com/Escapedurance/reversetether/internal/api"
 	"github.com/Escapedurance/reversetether/internal/logs"
+	"github.com/Escapedurance/reversetether/internal/relay"
 )
 
-const (
-	// Version 是应用版本号。
-	Version = "2.1.0"
+// Version 是应用版本号，可通过构建时 -ldflags "-X .../internal/app.Version=..." 覆盖。
+var Version = "2.1.0"
 
+const (
 	// DefaultTunnelPort 是隧道端口。
 	DefaultTunnelPort = 31416
 	// legacyProxyPort 是旧版代理模式的默认端口，仅用于启动时兜底清理手机上残留的系统代理。
@@ -82,10 +78,12 @@ type Manager struct {
 	cfg        api.Config
 	running    bool
 	starting   bool
+	startingBy map[string]bool
 	manualStop bool
 	lastErr    string
 	started    time.Time
 	session    session
+	sessions   map[string]session
 	devices    []adb.Device
 	selected   string
 
@@ -205,6 +203,8 @@ func New() *Manager {
 		ensureADBServer: adb.EnsureServer,
 		restartADB:      adb.RestartServer,
 		portListening:   probeTCP,
+		startingBy:      map[string]bool{},
+		sessions:        map[string]session{},
 		apkInstalled:    map[string]bool{},
 		apkChecked:      map[string]bool{},
 		attachments:     map[string]api.AttachmentsState{},
@@ -216,7 +216,52 @@ func New() *Manager {
 			RouteMode: api.RouteSmart,
 		},
 	}
+	if relay.LoadCachedRules() {
+		st := relay.GetRulesStatus()
+		m.hub.Info("已加载本地缓存分流规则库：%d 条国内域名，%d 条 GeoIP-CN 网段", st.DomainCount, st.CIDRCount)
+	}
 	return m
+}
+
+func toAPIRulesStatus(st relay.RulesStatus) api.RulesStatus {
+	return api.RulesStatus{
+		UsingExternal: st.UsingExternal,
+		DomainCount:   st.DomainCount,
+		CIDRCount:     st.CIDRCount,
+		UpdatedAt:     st.UpdatedAt,
+		Source:        st.Source,
+	}
+}
+
+// RulesStatus 返回当前生效的中继分流规则库状态。
+func (m *Manager) RulesStatus() api.RulesStatus {
+	return toAPIRulesStatus(relay.GetRulesStatus())
+}
+
+// UpdateRules 在线拉取最新开源中国大陆域名与 GeoIP-CN 规则并热生效（无需重启隧道）。
+func (m *Manager) UpdateRules(ctx context.Context) (api.RulesStatus, error) {
+	proxyAddr := strings.TrimSpace(m.Config().ProxyAddr)
+	if proxyAddr == "" {
+		proxyAddr = DetectUpstream()
+	}
+	m.hub.Info("正在从开源仓库更新中继分流规则库（GeoSite + GeoIP-CN）...")
+	st, err := relay.UpdateOnlineRules(ctx, proxyAddr)
+	if err != nil {
+		m.hub.Warn("更新分流规则库失败: %v", err)
+		return toAPIRulesStatus(st), err
+	}
+	m.hub.Info("分流规则库更新成功并已热生效：%d 条国内域名，%d 条 GeoIP-CN 网段", st.DomainCount, st.CIDRCount)
+	return toAPIRulesStatus(st), nil
+}
+
+// ResetRules 清除外部缓存规则并恢复内置精简规则。
+func (m *Manager) ResetRules() (api.RulesStatus, error) {
+	if err := relay.ResetCachedRules(); err != nil {
+		return m.RulesStatus(), err
+	}
+	st := m.RulesStatus()
+	m.hub.Info("已恢复内置分流规则库（%d 条国内域名，%d 条 GeoIP-CN 网段）", st.DomainCount, st.CIDRCount)
+	return st, nil
 }
 
 // Hub 返回日志总线。
@@ -233,10 +278,20 @@ func (m *Manager) Config() api.Config {
 func (m *Manager) SetConfig(cfg api.Config) {
 	m.mu.Lock()
 	m.cfg = cfg
-	sess := m.session
+	active := make([]session, 0, len(m.sessions)+1)
+	for _, s := range m.sessions {
+		if s != nil {
+			active = append(active, s)
+		}
+	}
+	if len(active) == 0 && m.session != nil {
+		active = append(active, m.session)
+	}
 	m.mu.Unlock()
-	if tr, ok := sess.(interface{ SetTrace(bool) }); ok {
-		tr.SetTrace(cfg.Trace)
+	for _, sess := range active {
+		if tr, ok := sess.(interface{ SetTrace(bool) }); ok {
+			tr.SetTrace(cfg.Trace)
+		}
 	}
 }
 
@@ -318,6 +373,8 @@ func normalizeStartRequest(req api.StartRequest) api.Config {
 		ProxyAddr:     req.ProxyAddr,
 		UDPDirect:     req.UDPDirect,
 		AllowQUIC:     req.AllowQUIC,
+		EnableIPv6:    req.EnableIPv6,
+		BypassApps:    req.BypassApps,
 		DirectDomains: req.DirectDomains,
 		ProxyDomains:  req.ProxyDomains,
 		AutoConnect:   req.AutoConnect,
@@ -336,30 +393,76 @@ func configToStartRequest(cfg api.Config) api.StartRequest {
 	return api.StartRequest(cfg)
 }
 
-// Start 按指定模式启动共享。
+// Start 按指定模式为目标设备启动共享（支持多台设备并发独立会话）。
 func (m *Manager) Start(req api.StartRequest) error {
+	cfg := normalizeStartRequest(req)
+	targetSerial := cfg.Serial
+
 	m.mu.Lock()
-	if m.running {
+	if m.sessions == nil {
+		m.sessions = map[string]session{}
+	}
+	if m.startingBy == nil {
+		m.startingBy = map[string]bool{}
+	}
+	if targetSerial == "" {
+		targetSerial = m.selected
+	}
+	lockKey := targetSerial
+	if lockKey == "" {
+		lockKey = "__default__"
+	}
+
+	// 单台目标设备已在运行，或者未指定设备且已有默认会话运行时拒绝重复启动。
+	if targetSerial != "" {
+		if _, exists := m.sessions[targetSerial]; exists {
+			m.mu.Unlock()
+			return errors.New("共享已经在运行中")
+		}
+	} else if m.running {
 		m.mu.Unlock()
 		return errors.New("共享已经在运行中")
 	}
-	// 启动过程要跑 adb（等待设备、建端口反转、写系统代理），耗时可达数十秒。
-	// 不拦住并发启动的话，两次 Start 会各自建会话：后一次把前一次的会话
-	// 覆盖掉，前一次拉起的隧道 App / 端口反转就变成没人回收的残留，
-	// 手机上会留下一个指向死端口的 VPN，表现为网速极慢。
-	if m.starting {
+	if m.startingBy[lockKey] || (lockKey == "__default__" && m.starting) {
 		m.mu.Unlock()
 		return errors.New("正在启动中，请稍候")
 	}
+	m.startingBy[lockKey] = true
 	m.starting = true
+
+	// 多设备并发时，若请求端口已被其他活跃设备占用，自动顺序递增分配下一个空闲端口。
+	usedPorts := map[int]bool{}
+	for _, s := range m.sessions {
+		if ps, ok := s.(interface{ Port() int }); ok && ps.Port() > 0 {
+			usedPorts[ps.Port()] = true
+		}
+	}
+	if usedPorts[cfg.Port] {
+		base := cfg.Port
+		allocated := false
+		for offset := 1; offset <= 32; offset++ {
+			cand := base + offset
+			if cand > 65535 {
+				break
+			}
+			if !usedPorts[cand] && checkPortFree(cand) == nil {
+				cfg.Port = cand
+				allocated = true
+				break
+			}
+		}
+		if allocated {
+			m.hub.Info("端口 %d 已被其他设备会话占用，自动为当前设备分配端口 %d", base, cfg.Port)
+		}
+	}
 	m.mu.Unlock()
+
 	defer func() {
 		m.mu.Lock()
-		m.starting = false
+		delete(m.startingBy, lockKey)
+		m.starting = len(m.startingBy) > 0
 		m.mu.Unlock()
 	}()
-
-	cfg := normalizeStartRequest(req)
 
 	var (
 		sess session
@@ -379,39 +482,126 @@ func (m *Manager) Start(req api.StartRequest) error {
 		return err
 	}
 
+	actualSerial := targetSerial
+	if ss, ok := sess.(interface{ Serial() string }); ok && ss.Serial() != "" {
+		actualSerial = ss.Serial()
+	}
+	if actualSerial == "" {
+		m.mu.Lock()
+		actualSerial = m.selected
+		m.mu.Unlock()
+	}
+	if actualSerial == "" {
+		actualSerial = "__default__"
+	}
+
 	m.mu.Lock()
+	if m.sessions == nil {
+		m.sessions = map[string]session{}
+	}
+	wasEmpty := len(m.sessions) == 0
+	m.sessions[actualSerial] = sess
+	m.session = sess
+	if actualSerial != "__default__" {
+		m.selected = actualSerial
+		cfg.Serial = actualSerial
+	}
 	m.cfg = cfg
 	m.running = true
 	m.manualStop = false
 	m.lastErr = ""
-	m.started = time.Now()
-	m.session = sess
-	m.lastBytesUp = 0
-	m.lastBytesDown = 0
-	m.lastUpSpeed = 0
-	m.lastDownSpeed = 0
-	m.lastSample = time.Now()
+	if wasEmpty {
+		m.started = time.Now()
+		m.lastBytesUp = 0
+		m.lastBytesDown = 0
+		m.lastUpSpeed = 0
+		m.lastDownSpeed = 0
+		m.lastSample = time.Now()
+	}
 	m.mu.Unlock()
 
-	m.hub.Info("共享已启动（%s）", modeName(cfg.Mode))
+	m.hub.Info("共享已启动（%s，设备 %s，端口 %d）", modeName(cfg.Mode), actualSerial, cfg.Port)
 	return nil
 }
 
-// Stop 停止当前会话。
-func (m *Manager) Stop() error {
+// StopSerial 停止指定设备的共享会话；serial 为空时停止全部活跃会话。
+func (m *Manager) StopSerial(serial string) error {
+	if serial == "" {
+		return m.Stop()
+	}
 	m.mu.Lock()
-	sess := m.session
-	m.session = nil
-	m.running = false
-	m.manualStop = true
+	sess := m.sessions[serial]
+	delete(m.sessions, serial)
+	if len(m.sessions) == 0 {
+		m.session = nil
+		m.running = false
+		m.manualStop = true
+	} else {
+		for _, remaining := range m.sessions {
+			m.session = remaining
+			break
+		}
+	}
 	m.mu.Unlock()
 
 	if sess == nil {
 		return nil
 	}
 	err := sess.Stop()
-	m.hub.Info("共享已停止")
+	m.hub.Info("设备 %s 共享已停止", serial)
 	return err
+}
+
+// Stop 停止全部当前会话。
+func (m *Manager) Stop() error {
+	m.mu.Lock()
+	toStop := make([]session, 0, len(m.sessions)+1)
+	seen := map[session]bool{}
+	for _, s := range m.sessions {
+		if s != nil && !seen[s] {
+			seen[s] = true
+			toStop = append(toStop, s)
+		}
+	}
+	if m.session != nil && !seen[m.session] {
+		toStop = append(toStop, m.session)
+	}
+	m.sessions = map[string]session{}
+	m.session = nil
+	m.running = false
+	m.manualStop = true
+	m.mu.Unlock()
+
+	if len(toStop) == 0 {
+		return nil
+	}
+	var firstErr error
+	for _, s := range toStop {
+		if err := s.Stop(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	m.hub.Info("共享已停止")
+	return firstErr
+}
+
+// ListPackages 查询指定设备上已安装的第三方应用包名列表（供分应用排除勾选）。
+func (m *Manager) ListPackages(serial string) ([]string, error) {
+	if serial == "" {
+		serial = m.Serial()
+	}
+	client, err := m.device(serial)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.Select(); err != nil {
+		return nil, err
+	}
+	lister, ok := client.(interface{ ListPackages() ([]string, error) })
+	if !ok {
+		return []string{}, nil
+	}
+	return lister.ListPackages()
 }
 
 // CleanupStaleProxy 清理上次异常退出时残留在手机上的系统代理。
@@ -529,7 +719,11 @@ func (m *Manager) State() api.State {
 	cfg := m.cfg
 	running := m.running
 	lastErr := m.lastErr
-	sess := m.session
+	primarySess := m.session
+	sessMap := make(map[string]session, len(m.sessions))
+	for k, v := range m.sessions {
+		sessMap[k] = v
+	}
 	devices := m.devices
 	started := m.started
 	selected := m.selected
@@ -543,31 +737,74 @@ func (m *Manager) State() api.State {
 	// 界面就同时显示「识别到设备」和「未检测到设备」。
 	cfg.Serial = selected
 
+	devInfos := toDeviceInfos(devices)
+	for i := range devInfos {
+		if s, ok := sessMap[devInfos[i].Serial]; ok && s != nil {
+			devInfos[i].Running = true
+			if ps, ok := s.(interface{ Port() int }); ok {
+				devInfos[i].Port = ps.Port()
+			}
+		}
+	}
+
+	activeCount := len(sessMap)
+	if activeCount == 0 && primarySess != nil {
+		activeCount = 1
+	}
+
 	state := api.State{
-		Running:    running,
-		Mode:       cfg.Mode,
-		Available:  m.AvailableModes(),
-		Devices:    toDeviceInfos(devices),
-		Config:     cfg,
-		Version:    Version,
-		LastError:  lastErr,
-		ServerTime: time.Now(),
+		Running:     running || activeCount > 0,
+		ActiveCount: activeCount,
+		Mode:        cfg.Mode,
+		Available:   m.AvailableModes(),
+		Devices:     devInfos,
+		Config:      cfg,
+		Version:     Version,
+		LastError:   lastErr,
+		ServerTime:  time.Now(),
 
 		ADBError:      adbErr,
 		ADBRestarting: adbRestarting,
 		Attachments:   m.cachedAttachments(cfg.Serial),
 	}
 
-	if sess != nil {
-		stats := sess.Stats()
-		// 速率必须在这里按两次采样的字节差计算：会话自己只维护累计值，
-		// 之前漏了这一步，界面的上/下行速率永远是 0，看起来就像"没有流量"。
-		stats.UpSpeed, stats.DownSpeed = m.computeSpeed(stats.BytesUp, stats.BytesDown)
-		state.Stats = stats
-		state.UptimeSecs = sess.Uptime()
-		state.LinkStatus = sess.LinkStatus()
-		if rs, ok := sess.(interface{ RelayStatus() *api.RelayStatus }); ok {
-			state.RelayStatus = rs.RelayStatus()
+	// 汇总全部并发会话的流量统计，LinkStatus / RelayStatus / Uptime 取选中设备优先。
+	if activeCount > 0 {
+		var agg api.Stats
+		var focused session
+		if selected != "" && sessMap[selected] != nil {
+			focused = sessMap[selected]
+		}
+		if len(sessMap) > 0 {
+			for _, s := range sessMap {
+				if s == nil {
+					continue
+				}
+				if focused == nil {
+					focused = s
+				}
+				st := s.Stats()
+				agg.Active += st.Active
+				agg.Total += st.Total
+				agg.BytesUp += st.BytesUp
+				agg.BytesDown += st.BytesDown
+				agg.Failures += st.Failures
+				agg.TCPConns += st.TCPConns
+				agg.TCPActive += st.TCPActive
+				agg.UDPActive += st.UDPActive
+			}
+		} else if primarySess != nil {
+			focused = primarySess
+			agg = primarySess.Stats()
+		}
+		agg.UpSpeed, agg.DownSpeed = m.computeSpeed(agg.BytesUp, agg.BytesDown)
+		state.Stats = agg
+		if focused != nil {
+			state.UptimeSecs = focused.Uptime()
+			state.LinkStatus = focused.LinkStatus()
+			if rs, ok := focused.(interface{ RelayStatus() *api.RelayStatus }); ok {
+				state.RelayStatus = rs.RelayStatus()
+			}
 		}
 	}
 	_ = started

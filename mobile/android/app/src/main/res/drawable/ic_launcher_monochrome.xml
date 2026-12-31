@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 单色矢量图标：适配 Android 13+/HyperOS 主题图标与状态栏通知小图标 -->
+    <path
+        android:pathData="M40.5,34.5 L40.5,64.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="7.2" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M40.5,75.5 L30.5,61.5 L50.5,61.5 Z" />
+    <path
+        android:pathData="M67.5,73.5 L67.5,43.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="7.2" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M67.5,32.5 L57.5,46.5 L77.5,46.5 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,49.2 L58,54 L54,58.8 L50,54 Z" />
+</vector>

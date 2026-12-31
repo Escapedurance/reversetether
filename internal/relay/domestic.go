@@ -114,10 +114,12 @@ var domesticSuffixSet = func() map[string]struct{} {
 
 // isDomesticHost 判断目标是否应走本机直连。
 //
-// host 可能是域名或 IP。IP 无法从字符串判断归属，一律返回 false
-// （走上游代理），避免把境外 IP 误判成国内。
-// 按点分段查哈希表（O(标签数)），小写域名零分配，避免每次线性扫描全部后缀。
+// 优先查已热加载的开源国内域名规则库（Loyalsoldier direct-list，已合并内置名单），
+// 未加载外部规则时退回内置精简名单。按点分段查哈希表（O(标签数)），小写域名零分配。
 func isDomesticHost(host string) bool {
+	if ext := dynamicDirectDomains.Load(); ext != nil {
+		return matchesSuffixSet(host, *ext)
+	}
 	return matchesSuffixSet(host, domesticSuffixSet)
 }
 

@@ -25,6 +25,10 @@ func isProbeClose(err error) bool {
 }
 
 func (s *Server) handle(conn net.Conn) {
+	s.handleConn(conn, false)
+}
+
+func (s *Server) handleConn(conn net.Conn, preAuth bool) {
 	defer conn.Close()
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetKeepAlive(true)
@@ -50,6 +54,12 @@ func (s *Server) handle(conn net.Conn) {
 
 	switch string(magic[:]) {
 	case protocol.MuxMagic:
+		// 强制认证模式下禁止未加密的外层 RVTM 主干，防未授权帧注入与资源耗尽；
+		// 已在外层完成 RVTS 加密升级的连接通过 ProtoMux 路径进入。
+		if requireAuth && !preAuth {
+			s.logAuthReject("拒绝未认证的明文复用连接", conn.RemoteAddr(), protocol.ErrPlainBlocked)
+			return
+		}
 		_ = conn.SetDeadline(time.Time{})
 		sess, err := protocol.NewServerMux(conn)
 		if err != nil {
@@ -64,7 +74,7 @@ func (s *Server) handle(conn net.Conn) {
 			if err != nil {
 				return
 			}
-			go s.handle(st)
+			go s.handleConn(st, preAuth)
 		}
 	case protocol.SecureMagic:
 		if len(authKey) != protocol.KeySize {
@@ -77,17 +87,49 @@ func (s *Server) handle(conn net.Conn) {
 		var err error
 		hdr, accept, err = protocol.ServerSecureHandshakeWithAEAD(conn, authKey, authAEAD)
 		if err != nil {
-			if s.verbose && !isProbeClose(err) {
-				s.logf("拒绝未授权隧道连接 %s: %v", conn.RemoteAddr(), err)
+			if !isProbeClose(err) {
+				s.logAuthReject("拒绝未授权隧道连接", conn.RemoteAddr(), err)
 			}
 			return
 		}
+		// RVTS 外层升级为加密多路复用主干：整条主干一次认证并加密，
+		// 内层逻辑流继承 preAuth=true，无需逐流重复 AEAD 握手。
+		if hdr.Proto == protocol.ProtoMux {
+			secConn, err := accept(protocol.StatusOK)
+			if err != nil {
+				return
+			}
+			_ = secConn.SetDeadline(time.Time{})
+			var muxMagic [4]byte
+			if _, err := io.ReadFull(secConn, muxMagic[:]); err != nil {
+				return
+			}
+			if string(muxMagic[:]) != protocol.MuxMagic {
+				if s.verbose {
+					s.logf("加密复用通道魔数异常 %s", conn.RemoteAddr())
+				}
+				return
+			}
+			sess, err := protocol.NewServerMux(secConn)
+			if err != nil {
+				if s.verbose && !isProbeClose(err) {
+					s.logf("加密复用通道握手失败 %s: %v", conn.RemoteAddr(), err)
+				}
+				return
+			}
+			defer func() { _ = sess.Close() }()
+			for {
+				st, err := sess.AcceptStream()
+				if err != nil {
+					return
+				}
+				go s.handleConn(st, true)
+			}
+		}
 		streamConn = &handshakeStatusConn{Conn: conn, accept: accept}
 	case protocol.Magic:
-		if requireAuth {
-			if s.verbose {
-				s.logf("拒绝明文未认证连接 %s: %v", conn.RemoteAddr(), protocol.ErrPlainBlocked)
-			}
+		if requireAuth && !preAuth {
+			s.logAuthReject("拒绝明文未认证连接", conn.RemoteAddr(), protocol.ErrPlainBlocked)
 			return
 		}
 		var err error
@@ -98,6 +140,9 @@ func (s *Server) handle(conn net.Conn) {
 			}
 			return
 		}
+		if hdr.Proto == protocol.ProtoMux {
+			return
+		}
 	default:
 		if s.verbose {
 			s.logf("丢弃非法连接 %s: %v", conn.RemoteAddr(), protocol.ErrBadMagic)
@@ -105,6 +150,21 @@ func (s *Server) handle(conn net.Conn) {
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
+
+	// 并发流硬上限，防止异常连接风暴耗尽宿主机 FD 与内存。
+	if s.streamSem != nil {
+		select {
+		case s.streamSem <- struct{}{}:
+			defer func() { <-s.streamSem }()
+		default:
+			_, _ = streamConn.Write([]byte{protocol.StatusRefused})
+			s.failures.Add(1)
+			if s.verbose {
+				s.warnf("活跃流已达上限（%d），拒绝新流 %s", cap(s.streamSem), hdr.String())
+			}
+			return
+		}
+	}
 
 	s.totalStreams.Add(1)
 	s.activeStreams.Add(1)
@@ -224,20 +284,28 @@ func (s *Server) proxyTCP(client net.Conn, hdr *protocol.Header) {
 		return
 	}
 
+	if s.isLoopbackBlocked(hdr.IP()) {
+		_, _ = client.Write([]byte{protocol.StatusRefused})
+		s.failures.Add(1)
+		return
+	}
+
 	s.proxyTCPTo(client, targetAddr(hdr))
 }
 
 // proxyTCPTo 直连目标并做全双工转发。
 func (s *Server) proxyTCPTo(client net.Conn, addr string) {
-	remote, err := s.dial(addr)
+	// 直连模式使用 6 秒拨号超时（而非默认 15 秒），避免不可达节点或 P2P 探测长时间占用流槽位。
+	quick := s.dialer
+	quick.Timeout = 6 * time.Second
+	remote, err := quick.Dial("tcp", addr)
 	if err != nil {
 		_, _ = client.Write([]byte{protocol.StatusRefused})
 		s.failures.Add(1)
-		if s.verbose {
-			s.logf("TCP %s 连接失败: %v", addr, err)
-		}
+		s.logTCPDialFailure(addr, err)
 		return
 	}
+	tuneConn(remote)
 	defer remote.Close()
 
 	if _, err := client.Write([]byte{protocol.StatusOK}); err != nil {
@@ -267,6 +335,11 @@ func (s *Server) proxyTCPUpstream(client net.Conn, hdr *protocol.Header) {
 	if name := sniffHost(prefix); name != "" {
 		host = name
 		named = true
+	}
+	if s.isBlockedHostPort(host, hdr.Port) {
+		sniffBufPool.Put(sniffBp)
+		s.failures.Add(1)
+		return
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(int(hdr.Port)))
 
@@ -320,9 +393,7 @@ func (s *Server) proxyTCPUpstream(client net.Conn, hdr *protocol.Header) {
 		sniffBufPool.Put(sniffBp)
 		// 已经回过 OK，无法再改状态字节，只能断开让手机侧感知失败。
 		s.failures.Add(1)
-		if s.verbose {
-			s.logf("TCP %s 连接失败: %v", target, err)
-		}
+		s.logTCPDialFailure(target, err)
 		return
 	}
 	defer remote.Close()
@@ -363,6 +434,11 @@ func (s *Server) proxyUDP(client net.Conn, hdr *protocol.Header) {
 			s.logf("[trace] UDP %s → 拒绝(禁用QUIC)", target)
 		}
 		_, _ = client.Write([]byte{protocol.StatusRefused})
+		return
+	}
+	if (hdr.Port != 53 || !s.shouldRewriteDNS(hdr)) && s.isLoopbackBlocked(hdr.IP()) {
+		_, _ = client.Write([]byte{protocol.StatusRefused})
+		s.failures.Add(1)
 		return
 	}
 
@@ -482,6 +558,34 @@ func (s *Server) proxyDNSTCP(client net.Conn) {
 		}
 		s.bytesDown.Add(int64(len(resp)))
 	}
+}
+
+// isLoopbackBlocked 判断是否因开启本机回环防护而拦截目标 IP（防本机 SSRF）。
+func (s *Server) isLoopbackBlocked(ip net.IP) bool {
+	return s.blockLoopback.Load() && ip != nil && ip.IsLoopback()
+}
+
+// isBlockedHostPort 在嗅探到 Host/SNI 后做二次本机回环防护，避免通过伪造域名回连管理端口、中继自身或本机服务。
+func (s *Server) isBlockedHostPort(host string, port uint16) bool {
+	isLoop := isLoopbackHostName(host)
+	var ip net.IP
+	if !isLoop {
+		ip = net.ParseIP(host)
+		isLoop = ip != nil && ip.IsLoopback()
+	}
+	if !isLoop {
+		return false
+	}
+	if s.blockLoopback.Load() {
+		return true
+	}
+	if bp := int(s.blockedPort.Load()); bp > 0 && port == uint16(bp) {
+		return true
+	}
+	if tcpAddr := s.listenAddr.Load(); tcpAddr != nil && port == uint16(tcpAddr.Port) {
+		return true
+	}
+	return false
 }
 
 // isSelfTarget 判断目标是否就是中继自己或被禁止回连的本机管理端口，避免回环与越权访问。

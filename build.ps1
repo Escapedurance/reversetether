@@ -7,6 +7,7 @@
 #
 #   .\build.ps1 desktop             build desktop app only
 #   .\build.ps1 ui                  build the web UI and sync it into internal/assets/dist
+#   .\build.ps1 android             build 16KB-aligned mobile core.aar and rvt-tether.apk
 #   .\build.ps1 all                 build UI and desktop app
 #   .\build.ps1 all -Obfuscate      obfuscated build via garble (-literals -tiny -seed=random)
 param(
@@ -220,10 +221,22 @@ function Sign-DesktopExe([string]$ExePath) {
             Select-Object -First 1
     }
     if (-not $cert) {
-        Write-Host "    SIGN SKIP: no code-signing cert found (set RVT_SIGN_THUMBPRINT or create CN=ReverseTether Local Dev)" -ForegroundColor Yellow
+        Write-Host "    SIGN SKIP: no code-signing cert found (run .\scripts\setup-dev-cert.ps1 -InstallTrust or set RVT_SIGN_THUMBPRINT)" -ForegroundColor Yellow
         return
     }
-    $sig = Set-AuthenticodeSignature -FilePath $ExePath -Certificate $cert -HashAlgorithm SHA256
+    $timestampUrl = $env:RVT_TIMESTAMP_URL
+    if (-not $timestampUrl -and $cert.Issuer -ne $cert.Subject) {
+        $timestampUrl = "http://timestamp.digicert.com"
+    }
+    if ($timestampUrl) {
+        $sig = Set-AuthenticodeSignature -FilePath $ExePath -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $timestampUrl
+        if ($sig.Status -eq "NotSigned" -or -not $sig.SignerCertificate) {
+            Write-Host "    SIGN WARN: timestamp server failed ($timestampUrl), retrying without timestamp" -ForegroundColor Yellow
+            $sig = Set-AuthenticodeSignature -FilePath $ExePath -Certificate $cert -HashAlgorithm SHA256
+        }
+    } else {
+        $sig = Set-AuthenticodeSignature -FilePath $ExePath -Certificate $cert -HashAlgorithm SHA256
+    }
     if ($sig.Status -eq "NotSigned" -or -not $sig.SignerCertificate) {
         throw "Failed to sign ${ExePath}: $($sig.Status) - $($sig.StatusMessage)"
     }
@@ -255,7 +268,84 @@ function Build-Desktop {
 }
 
 function Build-Device {
-    Write-Host "    SKIP: standalone root binary (cmd/rvtdev) has been retired; App mode APK lives under mobile/android." -ForegroundColor Yellow
+    Write-Host "    SKIP: standalone root binary (cmd/rvtdev) has been retired; use '.\build.ps1 android' for App mode APK." -ForegroundColor Yellow
+}
+
+function Resolve-AndroidSdk {
+    foreach ($envName in @("ANDROID_HOME", "ANDROID_SDK_ROOT")) {
+        $v = [Environment]::GetEnvironmentVariable($envName)
+        if ($v -and (Test-Path $v)) { return $v }
+    }
+    foreach ($cand in @("$env:USERPROFILE\bin\android-sdk", "$env:LOCALAPPDATA\Android\Sdk")) {
+        if ($cand -and (Test-Path $cand)) { return $cand }
+    }
+    return $null
+}
+
+function Build-Android {
+    Assert-Cmd "go"
+    $gomobile = Get-Command gomobile -ErrorAction SilentlyContinue
+    if (-not $gomobile) {
+        $cand = Join-Path $env:USERPROFILE "go\bin\gomobile.exe"
+        if (Test-Path $cand) {
+            $env:PATH = (Split-Path -Parent $cand) + ";" + $env:PATH
+        } else {
+            throw "gomobile not found. Install it from mobile module: go -C mobile install golang.org/x/mobile/cmd/gomobile"
+        }
+    }
+
+    $sdk = Resolve-AndroidSdk
+    if (-not $sdk) { throw "Android SDK not found. Set ANDROID_HOME." }
+    $env:ANDROID_HOME = $sdk
+
+    $ndkDir = Get-ChildItem (Join-Path $sdk "ndk") -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+    if (-not $ndkDir) { throw "Android NDK not found under $sdk\ndk" }
+    $env:ANDROID_NDK_HOME = $ndkDir.FullName
+
+    # Enforce 16KB ELF PT_LOAD page alignment for Android 15+/16KB-page devices.
+    $pageFlags = "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
+    $env:CGO_LDFLAGS = $pageFlags
+
+    Write-Host "==> Building 16KB-aligned mobile core.aar (NDK $($ndkDir.Name))"
+    Push-Location (Join-Path $Root "mobile")
+    try {
+        & gomobile bind -v "-target=android/arm64,android/arm" "-androidapi=26" "-javapkg=com.rvt" "-ldflags=-s -w -extldflags=-Wl,-z,max-page-size=16384" -o "android\app\libs\core.aar" ./core
+        if ($LASTEXITCODE -ne 0) { throw "gomobile bind failed" }
+    }
+    finally {
+        $env:CGO_LDFLAGS = ""
+        Pop-Location
+    }
+
+    # Prefer JDK 17 for Gradle 8.13 compatibility when host default Java is newer (e.g. JDK 25).
+    $jdk17 = Join-Path $env:USERPROFILE "bin\jdk17"
+    if (Test-Path $jdk17) {
+        $env:JAVA_HOME = $jdk17
+    }
+
+    $gradle = Get-Command gradle -ErrorAction SilentlyContinue
+    $gradleExe = if ($gradle) { $gradle.Source } else { Join-Path $env:USERPROFILE "bin\gradle-8.13\bin\gradle.bat" }
+    if (-not (Test-Path $gradleExe)) {
+        throw "gradle not found. Install Gradle 8.13 or put gradle.bat on PATH."
+    }
+
+    Write-Host "==> Assembling rvt-tether.apk (Gradle will also enforce 16KB ELF check)"
+    Push-Location (Join-Path $Root "mobile\android")
+    try {
+        & $gradleExe assembleDebug --no-daemon --offline
+        if ($LASTEXITCODE -ne 0) { throw "Gradle assembleDebug failed" }
+    }
+    finally { Pop-Location }
+
+    $apkOut = Join-Path $Root "mobile\android\app\build\outputs\apk\debug\app-debug.apk"
+    $zipalign = Get-ChildItem (Join-Path $sdk "build-tools") -Recurse -Filter "zipalign.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+    if ($zipalign) {
+        Write-Host "==> Verifying 16KB APK zipalign ($($zipalign.FullName))"
+        & $zipalign.FullName -c -P 16 4 $apkOut
+        if ($LASTEXITCODE -ne 0) { throw "APK failed 16KB zipalign verification" }
+    }
+
+    Sync-DeployFile $apkOut "rvt-tether.apk"
 }
 
 # Record everything to build.log. When the build is triggered from start.vbs
@@ -275,8 +365,9 @@ try {
         "desktop" { Build-Desktop }
         "device"  { Build-Device }
         "ui"      { Build-Ui }
+        "android" { Build-Android }
         "all"     { Build-Ui; Build-Desktop }
-        default   { Write-Host "Usage: .\build.ps1 [desktop|ui|all]"; exit 2 }
+        default   { Write-Host "Usage: .\build.ps1 [desktop|ui|android|all]"; exit 2 }
     }
 }
 catch {

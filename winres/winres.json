@@ -7,7 +7,7 @@
           "version": "2.1.0.0"
         },
         "description": "反向网络共享",
-        "execution-level": "administrator",
+        "execution-level": "as invoker",
         "dpi-awareness": "per monitor v2",
         "long-path-aware": true
       }

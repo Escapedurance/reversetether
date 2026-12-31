@@ -21,6 +21,8 @@ const (
 	muxMaxPayload     = 32 * 1024
 	muxInitWindow     = 2 << 20 // 2 MiB 每流初始流控窗口，提升高吞吐下的流水线填充率
 	muxWindowStep     = muxInitWindow / 2
+	muxMaxStreams     = 1024                  // 单条复用主干允许的最大并发逻辑流数，防连接风暴耗尽内存
+	muxMaxRecvBuf     = muxInitWindow + 1<<20 // 单流最大未读接收缓冲（3 MiB），防恶意对端无视流控灌包触发 OOM
 	muxPingInterval   = 15 * time.Second
 	muxSmallWriteMax  = 256
 
@@ -273,8 +275,16 @@ func (s *MuxSession) readLoop() {
 				s.mu.Unlock()
 				return
 			}
-			s.streams[id] = st
+			_, dup := s.streams[id]
+			overLimit := len(s.streams) >= muxMaxStreams
+			if !dup && !overLimit {
+				s.streams[id] = st
+			}
 			s.mu.Unlock()
+			if dup || overLimit {
+				_ = s.writeFrame(muxTypeRst, id, nil)
+				continue
+			}
 			select {
 			case s.acceptCh <- st:
 			case <-s.closedCh:
@@ -385,6 +395,7 @@ type MuxStream struct {
 	rMu       sync.Mutex
 	rQueue    []muxChunk
 	rHead     int
+	rBuffered int64
 	rEOF      bool
 	rClosed   bool
 	rConsumed int64
@@ -435,14 +446,19 @@ func releaseChunks(chunks []muxChunk) {
 
 func (st *MuxStream) deliverData(chunk muxChunk) {
 	st.rMu.Lock()
-	accepted := !st.rClosed && !st.rEOF
+	overflow := st.rBuffered+int64(len(chunk.data)) > muxMaxRecvBuf
+	accepted := !st.rClosed && !st.rEOF && !overflow
 	if accepted {
 		st.rQueue = append(st.rQueue, chunk)
+		st.rBuffered += int64(len(chunk.data))
 	}
 	st.rMu.Unlock()
 	if !accepted {
 		if chunk.bp != nil {
 			muxDataPool.Put(chunk.bp)
+		}
+		if overflow {
+			_ = st.Close()
 		}
 		return
 	}
@@ -482,6 +498,7 @@ func (st *MuxStream) forceClose() {
 	old := st.rQueue[st.rHead:]
 	st.rQueue = nil
 	st.rHead = 0
+	st.rBuffered = 0
 	st.rMu.Unlock()
 	releaseChunks(old)
 	st.signalRead()
@@ -513,6 +530,10 @@ func (st *MuxStream) Read(p []byte) (int, error) {
 					st.rQueue = st.rQueue[:0]
 					st.rHead = 0
 				}
+			}
+			st.rBuffered -= int64(n)
+			if st.rBuffered < 0 {
+				st.rBuffered = 0
 			}
 			st.rConsumed += int64(n)
 			var winDelta uint32
@@ -604,6 +625,7 @@ func (st *MuxStream) Close() error {
 		old := st.rQueue[st.rHead:]
 		st.rQueue = nil
 		st.rHead = 0
+		st.rBuffered = 0
 		st.rMu.Unlock()
 		releaseChunks(old)
 		st.signalRead()

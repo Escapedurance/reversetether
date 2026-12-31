@@ -182,3 +182,25 @@ func TestBuildRootShellArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchTetherAppRejectsUnsafeArgs(t *testing.T) {
+	c := &Client{path: "nonexistent-adb"}
+	cases := []struct {
+		name   string
+		pkg    string
+		port   int
+		dns    string
+		keyHex string
+	}{
+		{"dns 命令注入", "com.rvt.tether", 31416, "8.8.8.8;id", ""},
+		{"dns 含空格", "com.rvt.tether", 31416, "8.8.8.8 && reboot", ""},
+		{"pkg 含非法字符", "com.rvt;rm", 31416, "8.8.8.8", ""},
+		{"port 越界", "com.rvt.tether", 70000, "8.8.8.8", ""},
+		{"keyHex 非十六进制", "com.rvt.tether", 31416, "8.8.8.8", "zzzz;id"},
+	}
+	for _, tc := range cases {
+		if _, err := c.LaunchTetherApp(tc.pkg, tc.port, tc.dns, tc.keyHex); err == nil {
+			t.Errorf("%s: 期望拒绝非法参数，实际返回 nil", tc.name)
+		}
+	}
+}

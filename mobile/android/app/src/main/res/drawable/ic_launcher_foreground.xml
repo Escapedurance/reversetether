@@ -4,38 +4,55 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 玻璃内框（安全区 24..84 内） -->
+    <!-- 纯白磨砂玻璃内匣铺满自适应图标可视区（16..92），避免桌面蒙版边缘显小 -->
     <path
-        android:fillColor="#16FFFFFF"
-        android:pathData="M34,24 L74,24 A10,10 0 0 1 84,34 L84,74 A10,10 0 0 1 74,84 L34,84 A10,10 0 0 1 24,74 L24,34 A10,10 0 0 1 34,24 Z"
-        android:strokeColor="#38FFFFFF"
-        android:strokeWidth="1.2" />
+        android:fillColor="#DEFFFFFF"
+        android:pathData="M29,16 L79,16 A13,13 0 0 1 92,29 L92,79 A13,13 0 0 1 79,92 L29,92 A13,13 0 0 1 16,79 L16,29 A13,13 0 0 1 29,16 Z"
+        android:strokeColor="#D9B8C2D6"
+        android:strokeWidth="1.8" />
 
-    <!-- 左：清透翡翠绿下行箭头 (#2DD4A8) -->
+    <!-- 细银丝内框 -->
     <path
-        android:pathData="M41.5,35.5 L41.5,64"
-        android:strokeColor="#FF2DD4A8"
+        android:pathData="M31,20.5 L77,20.5 A10.5,10.5 0 0 1 87.5,31 L87.5,77 A10.5,10.5 0 0 1 77,87.5 L31,87.5 A10.5,10.5 0 0 1 20.5,77 L20.5,31 A10.5,10.5 0 0 1 31,20.5 Z"
+        android:strokeColor="#99E296BA"
+        android:strokeWidth="1" />
+
+    <!-- 四角星菱银丝点缀 -->
+    <path android:fillColor="#D9B6C0D4" android:pathData="M26.5,24.2 L28.4,26.5 L26.5,28.8 L24.6,26.5 Z" />
+    <path android:fillColor="#D9B6C0D4" android:pathData="M81.5,24.2 L83.4,26.5 L81.5,28.8 L79.6,26.5 Z" />
+    <path android:fillColor="#D9B6C0D4" android:pathData="M26.5,79.2 L28.4,81.5 L26.5,83.8 L24.6,81.5 Z" />
+    <path android:fillColor="#D9B6C0D4" android:pathData="M81.5,79.2 L83.4,81.5 L81.5,83.8 L79.6,81.5 Z" />
+
+    <!-- 左：玫瑰柔粉下行箭头 (#D66598) -->
+    <path
+        android:pathData="M40.5,34.5 L40.5,64.5"
+        android:strokeColor="#FFD66598"
         android:strokeLineCap="round"
-        android:strokeWidth="6.4" />
+        android:strokeWidth="6.8" />
     <path
-        android:fillColor="#FF2DD4A8"
-        android:pathData="M41.5,73.5 L32.2,61.2 L50.8,61.2 Z" />
+        android:fillColor="#FFD66598"
+        android:pathData="M40.5,75 L30.8,62 L50.2,62 Z" />
 
-    <!-- 右：清透冰蓝上行箭头 (#5CC8FF) -->
+    <!-- 右：冷月银紫上行箭头 (#7D8EC4) -->
     <path
-        android:pathData="M66.5,72.5 L66.5,44"
-        android:strokeColor="#FF5CC8FF"
+        android:pathData="M67.5,73.5 L67.5,43.5"
+        android:strokeColor="#FF7D8EC4"
         android:strokeLineCap="round"
-        android:strokeWidth="6.4" />
+        android:strokeWidth="6.8" />
     <path
-        android:fillColor="#FF5CC8FF"
-        android:pathData="M66.5,34.5 L57.2,46.8 L75.8,46.8 Z" />
+        android:fillColor="#FF7D8EC4"
+        android:pathData="M67.5,33 L57.8,46 L77.2,46 Z" />
 
-    <!-- 中央香槟金隧道核 (#E4B863) -->
+    <!-- 中央金属银戒托 + 粉晶菱星核 -->
     <path
-        android:fillColor="#44E4B863"
-        android:pathData="M54,48.2 A5.8,5.8 0 1 0 54,59.8 A5.8,5.8 0 1 0 54,48.2 Z" />
+        android:fillColor="#F8FFFFFF"
+        android:pathData="M54,47.8 A6.2,6.2 0 1 0 54,60.2 A6.2,6.2 0 1 0 54,47.8 Z"
+        android:strokeColor="#FFC4CEE0"
+        android:strokeWidth="1.3" />
     <path
-        android:fillColor="#FFE4B863"
-        android:pathData="M54,50.5 A3.5,3.5 0 1 0 54,57.5 A3.5,3.5 0 1 0 54,50.5 Z" />
+        android:fillColor="#FFE884B2"
+        android:pathData="M54,49.5 L57.6,54 L54,58.5 L50.4,54 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,52.2 L55.5,54 L54,55.8 L52.5,54 Z" />
 </vector>

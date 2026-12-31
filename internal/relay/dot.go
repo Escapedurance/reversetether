@@ -44,8 +44,8 @@ func (s *Server) resolveDNS(query []byte) []byte {
 			for i := slash + 1; i < len(keyBytes); i++ {
 				qt = qt*10 + uint16(keyBytes[i]-'0')
 			}
-			// 手机 tun 无 IPv6 出路；禁用 QUIC 时一并屏蔽 HTTPS(65)/SVCB(64)，避免下发 h3 与 ipv6hint。
-			if len(query) >= 12 && binary.BigEndian.Uint16(query[4:6]) == 1 && shouldBlockQType(qt, s.allowQUIC) {
+			// 手机 tun 默认无 IPv6 出路（开启 enableIPv6 时放行 AAAA）；禁用 QUIC 时一并屏蔽 HTTPS(65)/SVCB(64)，避免下发 h3 与 ipv6hint。
+			if len(query) >= 12 && binary.BigEndian.Uint16(query[4:6]) == 1 && shouldBlockQType(qt, s.allowQUIC, s.enableIPv6) {
 				if s.trace.Load() {
 					s.logf("[trace] DNS %s type=%d", string(keyBytes[:slash]), qt)
 				}
@@ -64,7 +64,7 @@ func (s *Server) resolveDNS(query []byte) []byte {
 			}
 		}
 	} else {
-		if shouldReturnNoData(query, s.allowQUIC) {
+		if shouldReturnNoData(query, s.allowQUIC, s.enableIPv6) {
 			return dnsNoData(query)
 		}
 		return s.resolveDNSUncached(query, "", 0, false)
@@ -103,9 +103,9 @@ func lastIndexByte(b []byte, c byte) int {
 	return -1
 }
 
-func shouldBlockQType(qt uint16, allowQUIC bool) bool {
+func shouldBlockQType(qt uint16, allowQUIC, enableIPv6 bool) bool {
 	if qt == dnsTypeAAAA {
-		return true
+		return !enableIPv6
 	}
 	return !allowQUIC && (qt == dnsTypeSVCB || qt == dnsTypeHTTPS)
 }
@@ -351,15 +351,12 @@ func isAAAAQuery(q []byte) bool {
 	return ok && qt == dnsTypeAAAA
 }
 
-func shouldReturnNoData(q []byte, allowQUIC bool) bool {
+func shouldReturnNoData(q []byte, allowQUIC, enableIPv6 bool) bool {
 	qt, ok := queryType(q)
 	if !ok {
 		return false
 	}
-	if qt == dnsTypeAAAA {
-		return true
-	}
-	return !allowQUIC && (qt == dnsTypeSVCB || qt == dnsTypeHTTPS)
+	return shouldBlockQType(qt, allowQUIC, enableIPv6)
 }
 
 func dnsReply(q []byte, rcode int) []byte {

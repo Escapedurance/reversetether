@@ -59,7 +59,7 @@ func (m *Manager) attachRelayUpstream(srv *relay.Server, cfg api.Config) {
 		srv.SetUpstream(customProxy)
 		srv.SetDoTDNS(cleanDoTAddr, cleanDoTName)
 		m.hub.Info("中继使用手动指定代理 %s（分流：%s），DNS 走 DoT (%s)",
-			customProxy, routeModeLabel(cfg.RouteMode), cleanDoTName)
+			relay.SanitizeUpstreamAddr(customProxy), routeModeLabel(cfg.RouteMode), cleanDoTName)
 		srv.SetUpstreamChecker(verifyHTTPProxy)
 		return
 	}
@@ -124,6 +124,8 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 		Trace:         cfg.Trace || os.Getenv("RVT_TRACE") != "",
 		UDPDirect:     cfg.UDPDirect || os.Getenv("RVT_UDP_DIRECT") != "",
 		AllowQUIC:     cfg.AllowQUIC || os.Getenv("RVT_ALLOW_QUIC") != "",
+		EnableIPv6:    cfg.EnableIPv6 || os.Getenv("RVT_ENABLE_IPV6") == "1",
+		BlockLoopback: os.Getenv("RVT_ALLOW_LOOPBACK") != "1",
 		RouteMode:     string(cfg.RouteMode),
 		DirectDomains: cfg.DirectDomains,
 		ProxyDomains:  cfg.ProxyDomains,
@@ -136,7 +138,8 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 		client.RemoveReverse(cfg.Port)
 		return nil, fmt.Errorf("生成隧道会话密钥失败: %w", err)
 	}
-	requireAuth := os.Getenv("RVT_REQUIRE_AUTH") == "1"
+	// 默认强制启用 RVTS (AES-256-GCM) 双向认证，仅当显式设置 RVT_ALLOW_PLAIN=1 时允许旧版明文降级。
+	requireAuth := os.Getenv("RVT_ALLOW_PLAIN") != "1"
 	srv.SetAuthKey(sessionKey, requireAuth)
 	sessionKeyHex := hex.EncodeToString(sessionKey)
 	m.attachRelayUpstream(srv, cfg)
@@ -154,13 +157,26 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 	}
 
 	m.hub.Info("正在启动手机端 App（首次会弹出 VPN 授权，请在手机上点「确定」）...")
-	if out, err := client.LaunchTetherApp(apkPackage, cfg.Port, dnsAddr, sessionKeyHex); err != nil {
+	var (
+		launchOut string
+		launchErr error
+	)
+	if optLauncher, ok := client.(interface {
+		LaunchTetherAppWithOptions(pkg string, port int, dns string, keyHex string, enableIPv6 bool, bypassApps string) (string, error)
+	}); ok {
+		launchOut, launchErr = optLauncher.LaunchTetherAppWithOptions(
+			apkPackage, cfg.Port, dnsAddr, sessionKeyHex, cfg.EnableIPv6, cfg.BypassApps,
+		)
+	} else {
+		launchOut, launchErr = client.LaunchTetherApp(apkPackage, cfg.Port, dnsAddr, sessionKeyHex)
+	}
+	if launchErr != nil {
 		cancel()
 		if srvErr := <-errCh; srvErr != nil {
 			m.hub.Warn("停止中继时返回错误: %v", srvErr)
 		}
 		client.RemoveReverse(cfg.Port)
-		return nil, fmt.Errorf("启动手机端 App 失败: %s", strings.TrimSpace(out))
+		return nil, fmt.Errorf("启动手机端 App 失败: %s", strings.TrimSpace(launchOut))
 	}
 
 	running := false
@@ -200,9 +216,9 @@ func (m *Manager) startAPK(client device, cfg api.Config) (session, error) {
 	}
 	go sess.watchReverse()
 
-	authMode := "RVTS 加密协商（兼容旧版 APK，设 RVT_REQUIRE_AUTH=1 可强制加密）"
-	if requireAuth {
-		authMode = "RVTS 强制 AES-256-GCM 双向认证"
+	authMode := "RVTS 强制 AES-256-GCM 双向认证（外层加密复用，设 RVT_ALLOW_PLAIN=1 可兼容旧版明文 APK）"
+	if !requireAuth {
+		authMode = "RVTS 兼容模式（已通过 RVT_ALLOW_PLAIN=1 允许明文连接）"
 	}
 	m.hub.Info("全隧道已启动（手机端 App 模式），中继监听 127.0.0.1:%d，上游 DNS %s，安全模式：%s", cfg.Port, dnsAddr, authMode)
 	return sess, nil
@@ -316,6 +332,15 @@ func (s *tunnelSession) Stats() api.Stats {
 
 func (s *tunnelSession) Uptime() int64 { return int64(time.Since(s.started).Seconds()) }
 
+func (s *tunnelSession) Port() int { return s.port }
+
+func (s *tunnelSession) Serial() string {
+	if s.client == nil {
+		return ""
+	}
+	return s.client.Serial()
+}
+
 func (s *tunnelSession) LinkStatus() api.LinkStatus {
 	s.linkMu.Lock()
 	defer s.linkMu.Unlock()
@@ -338,6 +363,7 @@ func (s *tunnelSession) RelayStatus() *api.RelayStatus {
 		DoTEnabled: st.DoTAddr != "",
 		DoTAddr:    st.DoTAddr,
 		AllowQUIC:  st.AllowQUIC,
+		EnableIPv6: st.EnableIPv6,
 		Trace:      st.Trace,
 	}
 }

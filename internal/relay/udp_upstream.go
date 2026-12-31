@@ -56,6 +56,52 @@ type socksUDPConn struct {
 	closed bool
 }
 
+// socks5Handshake 执行 SOCKS5 协商与可选 RFC 1929 用户名密码认证。
+func socks5Handshake(conn net.Conn, spec UpstreamSpec) error {
+	var methods []byte
+	if spec.HasAuth() {
+		methods = []byte{0x05, 0x02, 0x00, 0x02} // 支持无认证 + 用户名密码认证
+	} else {
+		methods = []byte{0x05, 0x01, 0x00}
+	}
+	if _, err := conn.Write(methods); err != nil {
+		return err
+	}
+	var greet [2]byte
+	if _, err := io.ReadFull(conn, greet[:]); err != nil {
+		return fmt.Errorf("上游 SOCKS5 握手失败: %w", err)
+	}
+	if greet[0] != 0x05 {
+		return fmt.Errorf("上游 SOCKS5 版本异常（ver=%d）", greet[0])
+	}
+	switch greet[1] {
+	case 0x00:
+		return nil
+	case 0x02:
+		if !spec.HasAuth() {
+			return fmt.Errorf("上游 SOCKS5 要求用户名密码认证，请在代理地址中配置 user:pass@host:port")
+		}
+		authReq := make([]byte, 0, 3+len(spec.Username)+len(spec.Password))
+		authReq = append(authReq, 0x01, byte(len(spec.Username)))
+		authReq = append(authReq, spec.Username...)
+		authReq = append(authReq, byte(len(spec.Password)))
+		authReq = append(authReq, spec.Password...)
+		if _, err := conn.Write(authReq); err != nil {
+			return fmt.Errorf("发送 SOCKS5 认证失败: %w", err)
+		}
+		var authResp [2]byte
+		if _, err := io.ReadFull(conn, authResp[:]); err != nil {
+			return fmt.Errorf("读取 SOCKS5 认证响应失败: %w", err)
+		}
+		if authResp[1] != 0x00 {
+			return fmt.Errorf("上游 SOCKS5 用户名或密码认证失败（status=%d）", authResp[1])
+		}
+		return nil
+	default:
+		return fmt.Errorf("上游 SOCKS5 不支持所提供的认证方式（method=%d）", greet[1])
+	}
+}
+
 // dialUDPSOCKS5 与上游代理建立 UDP 关联，返回一条可读写的「伪连接」。
 //
 // target 形如 "1.2.3.4:443"。返回的 net.Conn 每次 Write 发送一个数据报，
@@ -70,26 +116,21 @@ func dialUDPSOCKS5(upstream, target string, timeout time.Duration) (net.Conn, er
 		return nil, fmt.Errorf("非法目标端口 %q", portStr)
 	}
 
-	ctrl, err := net.DialTimeout("tcp", upstream, timeout)
+	spec, parseErr := ParseUpstreamAddr(upstream)
+	if parseErr != nil || spec.HostPort == "" {
+		spec = UpstreamSpec{Scheme: "socks5", HostPort: upstream}
+	}
+
+	ctrl, err := net.DialTimeout("tcp", spec.HostPort, timeout)
 	if err != nil {
-		return nil, fmt.Errorf("连接上游代理 %s 失败: %w", upstream, err)
+		return nil, fmt.Errorf("连接上游代理 %s 失败: %w", spec.Display(), err)
 	}
 	deadline := time.Now().Add(timeout)
 	_ = ctrl.SetDeadline(deadline)
 
-	// 握手：只提供「无认证」。
-	if _, err := ctrl.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+	if err := socks5Handshake(ctrl, spec); err != nil {
 		ctrl.Close()
 		return nil, err
-	}
-	greet := make([]byte, 2)
-	if _, err := io.ReadFull(ctrl, greet); err != nil {
-		ctrl.Close()
-		return nil, fmt.Errorf("上游 SOCKS5 握手失败: %w", err)
-	}
-	if greet[0] != 0x05 || greet[1] != 0x00 {
-		ctrl.Close()
-		return nil, fmt.Errorf("上游 SOCKS5 拒绝无认证（ver=%d method=%d）", greet[0], greet[1])
 	}
 
 	// 请求 UDP ASSOCIATE。BND.ADDR/BND.PORT 用 0.0.0.0:0 占位：
@@ -117,11 +158,11 @@ func dialUDPSOCKS5(upstream, target string, timeout time.Duration) (net.Conn, er
 	// 中继地址可能是 0.0.0.0:0（部分实现），这时退回用代理自身地址。
 	relayHost := head.addr
 	if relayHost == "" || relayHost == "0.0.0.0" || relayHost == "::" {
-		relayHost, _, _ = net.SplitHostPort(upstream)
+		relayHost, _, _ = net.SplitHostPort(spec.HostPort)
 	}
 	relayPort := head.port
 	if relayPort == 0 {
-		_, p, _ := net.SplitHostPort(upstream)
+		_, p, _ := net.SplitHostPort(spec.HostPort)
 		relayPort, _ = strconv.Atoi(p)
 	}
 	if relayPort == 0 {
@@ -393,6 +434,9 @@ func (s *Server) isDomesticIP(ip net.IP) bool {
 	if v4 == nil {
 		return false
 	}
+	if isGeoIPCN(v4) {
+		return true
+	}
 	var k [4]byte
 	copy(k[:], v4)
 	s.domesticIPMu.RLock()
@@ -486,7 +530,7 @@ func (s *Server) dialUDP(target string) (net.Conn, string) {
 		if s.isUpstreamUDPWorking(up) {
 			conn, err := dialUDPSOCKS5(up, target, udpAssociateTimeout)
 			if err == nil {
-				return conn, "代理(" + up + ")"
+				return conn, "代理(" + SanitizeUpstreamAddr(up) + ")"
 			}
 			s.warnUDPUpstream(err, up)
 		}
@@ -512,5 +556,5 @@ func (s *Server) warnUDPUpstream(err error, upstream string) {
 		return
 	}
 	s.warnf("上游代理 %s 无法转发 UDP（%v）：QUIC、语音、游戏等 UDP 流量改为直连，"+
-		"境外 UDP 目标可能连不上。若代理确实支持 UDP，请检查其 UDP 开关", upstream, err)
+		"境外 UDP 目标可能连不上。若代理确实支持 UDP，请检查其 UDP 开关", SanitizeUpstreamAddr(upstream), err)
 }

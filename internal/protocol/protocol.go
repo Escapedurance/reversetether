@@ -28,6 +28,9 @@ const (
 	ProtoICMP uint8 = 1
 	ProtoTCP  uint8 = 6
 	ProtoUDP  uint8 = 17
+	// ProtoMux 用于 RVTS 加密握手后将整条主干连接直接升级为 RVTM 多路复用会话，
+	// 避免外层复用帧明文暴露，也消除每条逻辑流重复执行 AES-GCM 握手的开销。
+	ProtoMux uint8 = 254
 )
 
 // 地址族标识。
@@ -129,7 +132,7 @@ func ReadHeader(r io.Reader) (*Header, error) {
 		return nil, ErrBadVersion
 	}
 	h := &Header{Proto: buf[5], AddrType: buf[6]}
-	if h.Proto != ProtoTCP && h.Proto != ProtoUDP && h.Proto != ProtoICMP {
+	if h.Proto != ProtoTCP && h.Proto != ProtoUDP && h.Proto != ProtoICMP && h.Proto != ProtoMux {
 		return nil, ErrBadProto
 	}
 	var alen int
@@ -157,6 +160,8 @@ func (h *Header) String() string {
 		return fmt.Sprintf("udp %s", net.JoinHostPort(h.IP().String(), fmt.Sprint(h.Port)))
 	case ProtoICMP:
 		return fmt.Sprintf("icmp %s", h.IP().String())
+	case ProtoMux:
+		return "mux"
 	default:
 		return fmt.Sprintf("tcp %s", net.JoinHostPort(h.IP().String(), fmt.Sprint(h.Port)))
 	}

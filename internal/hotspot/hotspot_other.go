@@ -23,6 +23,7 @@ func ConfigureSecurity(SecurityConfig) (RouterTelemetry, error) {
 func RouterTelemetryState() RouterTelemetry            { return RouterTelemetry{} }
 func CleanupDNS()                                      {}
 func CleanupFirewallRules()                            {}
+func ReconcileStaleFirewallRules()                     {}
 func CleanupWired()                                    {}
 func Shutdown(bool)                                    { CleanupProxyBridge() }
 func detectHotspotGatewayIP() string                   { return "" }

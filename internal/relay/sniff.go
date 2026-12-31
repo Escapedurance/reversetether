@@ -212,8 +212,16 @@ func normalizeHost(h string) string {
 	return strings.TrimSuffix(h, "]")
 }
 
+func isLoopbackHostName(h string) bool {
+	s := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+	return s == "localhost" ||
+		strings.HasSuffix(s, ".localhost") ||
+		s == "localhost.localdomain" ||
+		s == "ip6-localhost"
+}
+
 func validHost(h string) bool {
-	if h == "" || len(h) > 253 || net.ParseIP(h) != nil {
+	if h == "" || len(h) > 253 || net.ParseIP(h) != nil || isLoopbackHostName(h) {
 		return false
 	}
 	for i := 0; i < len(h); i++ {

@@ -11,6 +11,7 @@ interface Props {
   running: boolean;
   relayStatus?: RelayStatus;
   onDiagnose?: () => Promise<DiagnoseReport>;
+  onOpenRoutingRules?: () => void;
 }
 
 function routeModeText(mode: RelayStatus['routeMode']): string {
@@ -32,6 +33,7 @@ export const StatsPanel = memo(function StatsPanel({
   running,
   relayStatus,
   onDiagnose,
+  onOpenRoutingRules,
 }: Props) {
   const s = stats;
   const [diagBusy, setDiagBusy] = useState(false);
@@ -60,6 +62,16 @@ export const StatsPanel = memo(function StatsPanel({
           <span className="card-note">
             {running ? `已运行 ${formatDuration(uptimeSecs)}` : '待机中'}
           </span>
+          {onOpenRoutingRules && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={onOpenRoutingRules}
+              title="前往偏好设置修改分流策略与域名规则"
+            >
+              分流规则
+            </button>
+          )}
           {onDiagnose && (
             <button
               type="button"
@@ -86,6 +98,7 @@ export const StatsPanel = memo(function StatsPanel({
           <span className={`tag ${relayStatus.dotEnabled ? 'tag-ok' : 'tag-muted'}`}>
             {relayStatus.dotEnabled ? 'DoT 已启' : '明文 DNS'}
           </span>
+          {relayStatus.enableIPv6 && <span className="tag tag-ok">IPv6 已启</span>}
           <span className="tag tag-muted mono">RVTM · MTU 9000</span>
         </div>
       )}

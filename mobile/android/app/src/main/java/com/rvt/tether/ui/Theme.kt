@@ -22,13 +22,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -36,9 +45,8 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 
 /**
- * 玻璃拟态 — 夜色里的光学 (Liquid Glass Optical Design System)，与桌面端 web/src/design-system.css 保持一致：
- * - 降低香槟金占比：香槟金 (#E4B863) 仅用于主行动按钮 (CTA)；
- * - 运行态/下行使用清透翡翠绿 (#2DD4A8)，品牌/上行/辅助链接使用清透冰蓝 (#5CC8FF)。
+ * 柔粉 · 纯白 · 金属银 · 银丝雕花边框 · 磨砂玻璃 华丽奇幻美学系统，
+ * 与桌面端 web/src/tokens.css + design-system.css 保持完全一致。
  */
 @Immutable
 data class RvtPalette(
@@ -53,11 +61,15 @@ data class RvtPalette(
     val line: Color,
     val lineStrong: Color,
     val lineSoft: Color,
+    val silver: Color,
+    val filigreeLine: Color,
+    val filigreeAccent: Color,
     val shadowInk: Color,
     val text: Color,
     val dim: Color,
     val mute: Color,
     val champagne: Color,
+    val champagneDeep: Color,
     val emerald: Color,
     val emeraldDeep: Color,
     val emeraldSoft: Color,
@@ -73,80 +85,96 @@ data class RvtPalette(
     val badText: Color,
     val badSoft: Color,
     val badBorder: Color,
+    val downColor: Color,
+    val upColor: Color,
 ) {
-    val down: Color get() = emerald
-    val up: Color get() = lake
+    val down: Color get() = downColor
+    val up: Color get() = upColor
 }
 
-val DarkPalette = RvtPalette(
-    isDark = true,
-    bg = Color(0xFF0B1322),
-    bgSubtle = Color(0xFF060A13),
-    card = Color(0x14FFFFFF),
-    cardAlt = Color(0x1EFFFFFF),
-    surface = Color(0x0DFFFFFF),
-    surfaceDeep = Color(0xFF16233A),
-    dotGrid = Color.Transparent,
-    line = Color(0x26FFFFFF),
-    lineStrong = Color(0x4DFFFFFF),
-    lineSoft = Color(0x1AFFFFFF),
-    shadowInk = Color(0xFF030712),
-    text = Color(0xFFFFFFFF),
-    dim = Color(0xFFDBE7F6),
-    mute = Color(0xFF7C9CC4),
-    champagne = Color(0xFFE4B863),
-    emerald = Color(0xFF2DD4A8),
-    emeraldDeep = Color(0xFF6EE7C8),
-    emeraldSoft = Color(0x242DD4A8),
-    emeraldBorder = Color(0x572DD4A8),
-    lake = Color(0xFF5CC8FF),
-    lakeSoft = Color(0x245CC8FF),
-    lakeBorder = Color(0x575CC8FF),
-    warn = Color(0xFFE4B863),
-    warnText = Color(0xFFF3D28C),
-    warnSoft = Color(0x1FE4B863),
-    warnBorder = Color(0x52E4B863),
-    bad = Color(0xFFF26B7A),
-    badText = Color(0xFFFDA4AF),
-    badSoft = Color(0x24F26B7A),
-    badBorder = Color(0x5CF26B7A),
-)
-
+/** 晨露柔粉 · 银丝纯白（默认白昼奇幻主题） */
 val LightPalette = RvtPalette(
     isDark = false,
-    bg = Color(0xFFEEF2F8),
-    bgSubtle = Color(0xFFE4EBF4),
-    card = Color(0xB3FFFFFF),
-    cardAlt = Color(0xCCFFFFFF),
-    surface = Color(0x80FFFFFF),
-    surfaceDeep = Color(0xFFDCE5F2),
+    bg = Color(0xFFFDF6F9),
+    bgSubtle = Color(0xFFF7ECF2),
+    card = Color(0xD4FFFFFF),
+    cardAlt = Color(0xECFFFFFF),
+    surface = Color(0xB8FFF8FC),
+    surfaceDeep = Color(0xFFF0E4EC),
     dotGrid = Color.Transparent,
-    line = Color(0x1A0B1322),
-    lineStrong = Color(0x330B1322),
-    lineSoft = Color(0x120B1322),
-    shadowInk = Color(0xFF0B1322),
-    text = Color(0xFF0B1322),
-    dim = Color(0xFF263954),
-    mute = Color(0xFF526F96),
-    champagne = Color(0xFFE4B863),
-    emerald = Color(0xFF059669),
-    emeraldDeep = Color(0xFF047857),
-    emeraldSoft = Color(0x1C059669),
-    emeraldBorder = Color(0x47059669),
-    lake = Color(0xFF0284C7),
-    lakeSoft = Color(0x1C0284C7),
-    lakeBorder = Color(0x420284C7),
-    warn = Color(0xFFB9821E),
-    warnText = Color(0xFF855809),
-    warnSoft = Color(0x1FC9922E),
-    warnBorder = Color(0x4DC9922E),
-    bad = Color(0xFFDC264C),
-    badText = Color(0xFF9F1239),
-    badSoft = Color(0x17DC264C),
-    badBorder = Color(0x40DC264C),
+    line = Color(0xA6BAC4D6),
+    lineStrong = Color(0xC0D698B8),
+    lineSoft = Color(0x78C4CCDC),
+    silver = Color(0xFFC8D1E1),
+    filigreeLine = Color(0x8AB6C0D4),
+    filigreeAccent = Color(0x8CE28EB6),
+    shadowInk = Color(0xFFB28EA8),
+    text = Color(0xFF2C2130),
+    dim = Color(0xFF53425A),
+    mute = Color(0xFF826F8B),
+    champagne = Color(0xFFE07AA7),
+    champagneDeep = Color(0xFFCB6595),
+    emerald = Color(0xFF1F9D84),
+    emeraldDeep = Color(0xFF167C67),
+    emeraldSoft = Color(0x1F1F9D84),
+    emeraldBorder = Color(0x4D1F9D84),
+    lake = Color(0xFFC85C91),
+    lakeSoft = Color(0x24E07AA7),
+    lakeBorder = Color(0x5CE07AA7),
+    warn = Color(0xFFC77D33),
+    warnText = Color(0xFF9A5818),
+    warnSoft = Color(0x21D99244),
+    warnBorder = Color(0x57D99244),
+    bad = Color(0xFFCF3D67),
+    badText = Color(0xFFA6264B),
+    badSoft = Color(0x1ACF3D67),
+    badBorder = Color(0x4DCF3D67),
+    downColor = Color(0xFFD66598),
+    upColor = Color(0xFF7D8EC4),
 )
 
-val LocalRvtColors = staticCompositionLocalOf { DarkPalette }
+/** 月夜蔷薇 · 暗银星纱（深色奇幻主题） */
+val DarkPalette = RvtPalette(
+    isDark = true,
+    bg = Color(0xFF16111C),
+    bgSubtle = Color(0xFF0E0A13),
+    card = Color(0xBD221A2C),
+    cardAlt = Color(0xD62E243A),
+    surface = Color(0x12FFF4FA),
+    surfaceDeep = Color(0xFF231B2D),
+    dotGrid = Color.Transparent,
+    line = Color(0x36D8E0F0),
+    lineStrong = Color(0x73F0A8CC),
+    lineSoft = Color(0x22D8E0F0),
+    silver = Color(0xFFCFD7E6),
+    filigreeLine = Color(0x42D8E0F0),
+    filigreeAccent = Color(0x66F2A4C8),
+    shadowInk = Color(0xFF06030C),
+    text = Color(0xFFFDF7FA),
+    dim = Color(0xFFE8DAE7),
+    mute = Color(0xFFBBA8C4),
+    champagne = Color(0xFFF0A1C6),
+    champagneDeep = Color(0xFFCF6D9C),
+    emerald = Color(0xFF4FD6B8),
+    emeraldDeep = Color(0xFF7BE8CF),
+    emeraldSoft = Color(0x264FD6B8),
+    emeraldBorder = Color(0x5C4FD6B8),
+    lake = Color(0xFFF2A4C8),
+    lakeSoft = Color(0x29F2A4C8),
+    lakeBorder = Color(0x61F2A4C8),
+    warn = Color(0xFFF4B76B),
+    warnText = Color(0xFFFBD094),
+    warnSoft = Color(0x24F4B76B),
+    warnBorder = Color(0x59F4B76B),
+    bad = Color(0xFFF47293),
+    badText = Color(0xFFFDA8BE),
+    badSoft = Color(0x26F47293),
+    badBorder = Color(0x61F47293),
+    downColor = Color(0xFFF39CC4),
+    upColor = Color(0xFFB7C4EB),
+)
+
+val LocalRvtColors = staticCompositionLocalOf { LightPalette }
 
 /** 当前主题语义色快捷访问器。 */
 object Rvt {
@@ -154,7 +182,7 @@ object Rvt {
         @Composable get() = LocalRvtColors.current
 }
 
-/** 圆角档位，对齐玻璃拟态规范（panels 28-32dp / cards 24dp / pills 999dp / inputs 14dp）。 */
+/** 圆角档位 */
 object RvtRadius {
     val Pill = 999.dp
     val Hero = 28.dp
@@ -163,21 +191,93 @@ object RvtRadius {
     val Small = 14.dp
 }
 
-/** 玻璃拟态面板容器：外层深阴影 + 顶边白色高光 / 底边深色暗缘的定向光学描边。 */
+/** 绘制银丝雕花内框与卷草星菱四角纹饰（零额外图层，纯矢量抗锯齿）。 */
+private fun DrawScope.drawSilverFiligree(
+    cornerDp: Dp,
+    lineColor: Color,
+    accentColor: Color,
+    allCorners: Boolean,
+) {
+    val inset = 4.5.dp.toPx()
+    val w = size.width - inset * 2
+    val h = size.height - inset * 2
+    if (w <= 24f || h <= 24f) return
+
+    val innerRadius = (cornerDp.toPx() - inset).coerceAtLeast(8f)
+    drawRoundRect(
+        color = lineColor.copy(alpha = lineColor.alpha * 0.62f),
+        topLeft = Offset(inset, inset),
+        size = Size(w, h),
+        cornerRadius = CornerRadius(innerRadius, innerRadius),
+        style = Stroke(width = 0.75.dp.toPx()),
+    )
+
+    val arm = 15.dp.toPx()
+    val arcOff = 9.dp.toPx()
+    val sw = 1.dp.toPx()
+    val accentSw = 0.85.dp.toPx()
+
+    fun drawCorner(cx: Float, cy: Float, dx: Float, dy: Float, withDiamond: Boolean) {
+        val p = Path().apply {
+            moveTo(cx, cy + dy * arm)
+            quadraticTo(cx, cy, cx + dx * arm, cy)
+        }
+        drawPath(p, color = lineColor, style = Stroke(width = sw, cap = StrokeCap.Round))
+
+        val innerArc = Path().apply {
+            moveTo(cx + dx * 3.5.dp.toPx(), cy + dy * (arcOff + 4.dp.toPx()))
+            quadraticTo(
+                cx + dx * 3.5.dp.toPx(),
+                cy + dy * 3.5.dp.toPx(),
+                cx + dx * (arcOff + 4.dp.toPx()),
+                cy + dy * 3.5.dp.toPx(),
+            )
+        }
+        drawPath(innerArc, color = accentColor, style = Stroke(width = accentSw, cap = StrokeCap.Round))
+
+        if (withDiamond) {
+            val d = 2.2.dp.toPx()
+            val dcx = cx + dx * 6.5.dp.toPx()
+            val dcy = cy + dy * 6.5.dp.toPx()
+            val diamond = Path().apply {
+                moveTo(dcx, dcy - d)
+                lineTo(dcx + d * 0.85f, dcy)
+                lineTo(dcx, dcy + d)
+                lineTo(dcx - d * 0.85f, dcy)
+                close()
+            }
+            drawPath(diamond, color = accentColor)
+        }
+    }
+
+    val m = 6.dp.toPx()
+    drawCorner(m, m, 1f, 1f, withDiamond = allCorners)
+    drawCorner(size.width - m, m, -1f, 1f, withDiamond = allCorners)
+    if (allCorners) {
+        drawCorner(m, size.height - m, 1f, -1f, withDiamond = false)
+        drawCorner(size.width - m, size.height - m, -1f, -1f, withDiamond = false)
+    }
+}
+
+/** 柔粉磨砂玻璃面板：金属银外框 + 顶边纯白高光 + 内嵌银丝雕花角饰。 */
 @Composable
 fun Modifier.telemetryCard(
     shape: Shape,
     background: Color = Rvt.c.card,
     borderColor: Color = Rvt.c.line,
-    elevation: Dp = if (Rvt.c.isDark) 12.dp else 6.dp,
+    elevation: Dp = if (Rvt.c.isDark) 12.dp else 8.dp,
     shadowColor: Color = Rvt.c.shadowInk,
+    filigree: Boolean = true,
+    ornateCorners: Boolean = false,
+    cornerRadius: Dp = RvtRadius.Card,
 ): Modifier {
-    val isDark = Rvt.c.isDark
+    val c = Rvt.c
+    val isDark = c.isDark
     val borderBrush = Brush.verticalGradient(
         colors = listOf(
-            if (isDark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.92f),
+            if (isDark) Color(0x52F2F5FB) else Color.White.copy(alpha = 0.98f),
             borderColor,
-            if (isDark) Color(0x59020610) else Color(0x140B1322),
+            if (isDark) Color(0x40100818) else c.silver.copy(alpha = 0.72f),
         ),
     )
     return this
@@ -185,12 +285,22 @@ fun Modifier.telemetryCard(
             elevation = elevation,
             shape = shape,
             clip = false,
-            ambientColor = shadowColor.copy(alpha = if (isDark) 0.45f else 0.08f),
-            spotColor = shadowColor.copy(alpha = if (isDark) 0.55f else 0.12f),
+            ambientColor = shadowColor.copy(alpha = if (isDark) 0.45f else 0.16f),
+            spotColor = shadowColor.copy(alpha = if (isDark) 0.55f else 0.22f),
         )
         .clip(shape)
         .background(background)
         .border(1.dp, borderBrush, shape)
+        .then(
+            if (filigree) {
+                Modifier.drawWithContent {
+                    drawContent()
+                    drawSilverFiligree(cornerRadius, c.filigreeLine, c.filigreeAccent, ornateCorners)
+                }
+            } else {
+                Modifier
+            },
+        )
 }
 
 @Composable
@@ -198,15 +308,19 @@ fun Modifier.telemetryGradientCard(
     shape: Shape,
     brush: Brush,
     borderColor: Color = Rvt.c.line,
-    elevation: Dp = if (Rvt.c.isDark) 14.dp else 8.dp,
+    elevation: Dp = if (Rvt.c.isDark) 14.dp else 10.dp,
     shadowColor: Color = Rvt.c.shadowInk,
+    filigree: Boolean = false,
+    ornateCorners: Boolean = false,
+    cornerRadius: Dp = RvtRadius.Hero,
 ): Modifier {
-    val isDark = Rvt.c.isDark
+    val c = Rvt.c
+    val isDark = c.isDark
     val borderBrush = Brush.verticalGradient(
         colors = listOf(
-            if (isDark) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.95f),
+            if (isDark) Color(0x66FFFFFF) else Color.White.copy(alpha = 0.98f),
             borderColor,
-            if (isDark) Color(0x59020610) else Color(0x140B1322),
+            if (isDark) Color(0x45100818) else c.silver.copy(alpha = 0.78f),
         ),
     )
     return this
@@ -214,12 +328,22 @@ fun Modifier.telemetryGradientCard(
             elevation = elevation,
             shape = shape,
             clip = false,
-            ambientColor = shadowColor.copy(alpha = if (isDark) 0.45f else 0.10f),
-            spotColor = shadowColor.copy(alpha = if (isDark) 0.55f else 0.14f),
+            ambientColor = shadowColor.copy(alpha = if (isDark) 0.45f else 0.18f),
+            spotColor = shadowColor.copy(alpha = if (isDark) 0.55f else 0.25f),
         )
         .clip(shape)
         .background(brush)
         .border(1.dp, borderBrush, shape)
+        .then(
+            if (filigree) {
+                Modifier.drawWithContent {
+                    drawContent()
+                    drawSilverFiligree(cornerRadius, c.filigreeLine, c.filigreeAccent, ornateCorners)
+                }
+            } else {
+                Modifier
+            },
+        )
 }
 
 /** 检查系统是否开启「关闭动画 / 减少动态效果」无障碍设置。 */
@@ -237,8 +361,8 @@ fun Modifier.pressScale(source: InteractionSource, enabled: Boolean = true): Mod
     val reduce = rememberReducedMotion()
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled && !reduce) 0.975f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (pressed && enabled && !reduce) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
         label = "pressScale",
     )
     return graphicsLayer {
@@ -256,25 +380,34 @@ fun Modifier.tactileClickable(enabled: Boolean = true, onClick: () -> Unit): Mod
 }
 
 private val RvtTypography = Typography(
-    headlineSmall = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontSize = 22.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.2.sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp),
     labelSmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp),
 )
 
 @Composable
 fun RvtTheme(
-    darkTheme: Boolean = true,
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val palette = if (darkTheme) DarkPalette else LightPalette
     val scheme = if (darkTheme) {
         darkColorScheme(
-            primary = palette.emerald,
-            onPrimary = Color.White,
-            secondary = palette.lake,
-            onSecondary = Color.White,
-            tertiary = palette.warn,
+            primary = palette.champagne,
+            onPrimary = Color(0xFF1F0E1B),
+            secondary = palette.silver,
+            onSecondary = Color(0xFF16111C),
+            tertiary = palette.emerald,
             background = palette.bg,
             onBackground = palette.text,
             surface = palette.card,
@@ -286,11 +419,11 @@ fun RvtTheme(
         )
     } else {
         lightColorScheme(
-            primary = palette.emerald,
+            primary = palette.champagne,
             onPrimary = Color.White,
-            secondary = palette.lake,
-            onSecondary = Color.White,
-            tertiary = palette.warn,
+            secondary = palette.silver,
+            onSecondary = palette.text,
+            tertiary = palette.emerald,
             background = palette.bg,
             onBackground = palette.text,
             surface = palette.card,

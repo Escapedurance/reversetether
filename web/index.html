@@ -1,14 +1,19 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="dark light" />
+    <meta name="color-scheme" content="light dark" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23fdf6f9'/%3E%3Cstop offset='.55' stop-color='%23f7dfec'/%3E%3Cstop offset='1' stop-color='%23e5ebf7'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='url(%23g)' stroke='%23bac4d6' stroke-width='2.5'/%3E%3Crect x='8' y='8' width='48' height='48' rx='12' fill='%23ffffffcc' stroke='%23e296ba' stroke-width='1.2'/%3E%3Cpath d='M23 18v20' stroke='%23d66598' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M23 46l-7-9h14z' fill='%23d66598'/%3E%3Cpath d='M41 46V26' stroke='%237d8ec4' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M41 18l-7 9h14z' fill='%237d8ec4'/%3E%3Cpath d='M32 27l4 5-4 5-4-5z' fill='%23e884b2' stroke='%23ffffff' stroke-width='1.2'/%3E%3C/svg%3E"
+    />
     <title>反向网络共享</title>
     <script>
       (function () {
         try {
-          var t = localStorage.getItem('rvt-theme');
+          var t = localStorage.getItem('rvt-theme-v2');
           if (t === 'light' || t === 'dark') {
             document.documentElement.dataset.theme = t;
           }
@@ -20,15 +25,15 @@
       body {
         margin: 0;
         height: 100%;
-        background: #0b1322;
-        color: #ffffff;
+        background: #fdf6f9;
+        color: #2c2130;
         font-family: 'Inter', 'SF Pro Display', 'Segoe UI Variable', 'PingFang SC',
           'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
       }
-      html[data-theme='light'],
-      html[data-theme='light'] body {
-        background: #eef2f8;
-        color: #0b1322;
+      html[data-theme='dark'],
+      html[data-theme='dark'] body {
+        background: #16111c;
+        color: #fdf7fa;
       }
       #root {
         height: 100%;
@@ -48,50 +53,61 @@
         justify-content: center;
         gap: 16px;
         background:
-          radial-gradient(circle at 18% 16%, rgba(51, 81, 122, 0.4), transparent 48%),
-          radial-gradient(circle at 82% 24%, rgba(56, 189, 248, 0.16), transparent 44%),
-          radial-gradient(circle at 72% 84%, rgba(228, 184, 99, 0.12), transparent 44%),
-          #0b1322;
+          radial-gradient(circle at 18% 16%, rgba(246, 198, 220, 0.55), transparent 48%),
+          radial-gradient(circle at 82% 22%, rgba(214, 222, 236, 0.55), transparent 46%),
+          radial-gradient(circle at 68% 86%, rgba(244, 184, 212, 0.34), transparent 48%),
+          #fdf6f9;
       }
-      html[data-theme='light'] .boot {
+      html[data-theme='dark'] .boot {
         background:
-          radial-gradient(circle at 18% 16%, rgba(51, 81, 122, 0.14), transparent 48%),
-          radial-gradient(circle at 82% 24%, rgba(2, 132, 199, 0.12), transparent 44%),
-          radial-gradient(circle at 72% 84%, rgba(228, 184, 99, 0.1), transparent 44%),
-          #eef2f8;
+          radial-gradient(circle at 18% 16%, rgba(242, 162, 198, 0.2), transparent 48%),
+          radial-gradient(circle at 82% 24%, rgba(200, 212, 232, 0.16), transparent 44%),
+          radial-gradient(circle at 72% 84%, rgba(220, 152, 198, 0.14), transparent 44%),
+          #16111c;
       }
       .boot-mark {
-        width: 52px;
-        height: 52px;
-        border-radius: 18px;
-        background: rgba(255, 255, 255, 0.08);
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        backdrop-filter: blur(40px) saturate(180%);
-        -webkit-backdrop-filter: blur(40px) saturate(180%);
+        width: 56px;
+        height: 56px;
+        border-radius: 20px;
+        background: linear-gradient(145deg, rgba(255, 255, 255, 0.92), rgba(246, 235, 242, 0.72));
+        border: 1.5px solid rgba(196, 206, 222, 0.85);
+        backdrop-filter: blur(28px) saturate(170%);
+        -webkit-backdrop-filter: blur(28px) saturate(170%);
         box-shadow:
-          0 16px 40px rgba(3, 7, 18, 0.5),
-          0 0 28px rgba(56, 189, 248, 0.2),
-          inset 0 1px 0 rgba(255, 255, 255, 0.28),
-          inset 0 -1px 0 rgba(2, 6, 16, 0.35);
+          0 16px 38px rgba(180, 130, 162, 0.22),
+          0 0 0 4px rgba(255, 255, 255, 0.65),
+          inset 0 1px 0 rgba(255, 255, 255, 1),
+          inset 0 -1px 0 rgba(182, 192, 210, 0.55);
         position: relative;
-        animation: boot-pulse 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+        animation: boot-pulse 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+      }
+      html[data-theme='dark'] .boot-mark {
+        background: linear-gradient(145deg, rgba(52, 40, 66, 0.88), rgba(30, 23, 40, 0.78));
+        border-color: rgba(214, 222, 238, 0.42);
+        box-shadow:
+          0 16px 40px rgba(8, 4, 14, 0.55),
+          0 0 28px rgba(242, 162, 198, 0.22),
+          inset 0 1px 0 rgba(255, 255, 255, 0.28);
       }
       .boot-mark::after {
         content: '';
         position: absolute;
         inset: 15px;
         border-radius: 999px;
-        background: linear-gradient(135deg, #38bdf8, #2dd4a8);
-        box-shadow: 0 0 18px rgba(56, 189, 248, 0.48);
+        background: linear-gradient(135deg, #f3a4c6, #d9dce8 52%, #e07aa7);
+        box-shadow: 0 0 18px rgba(228, 126, 172, 0.48);
       }
       .boot-text {
         font-size: 16px;
         font-weight: 600;
-        letter-spacing: -0.01em;
+        letter-spacing: 0.04em;
       }
       .boot-hint {
         font-size: 13px;
-        color: #7c9cc4;
+        color: #84718d;
+      }
+      html[data-theme='dark'] .boot-hint {
+        color: #b8a5bc;
       }
       @keyframes boot-pulse {
         0%,

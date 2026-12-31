@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { AttachmentInfo, AttachmentsState, DeviceInfo, UpdateAttachmentRequest } from '../types';
+import type { ToastTone } from './Toast';
 import { copyToClipboard } from '../utils/clipboard';
 
 interface Props {
@@ -16,6 +17,7 @@ interface Props {
   onUpdateAttachments: (req: UpdateAttachmentRequest) => Promise<void> | void;
   adbError: string;
   adbRestarting: boolean;
+  onToast?: (text: string, tone?: ToastTone) => void;
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -109,6 +111,7 @@ export const DeviceCard = memo(function DeviceCard({
   onUpdateAttachments,
   adbError,
   adbRestarting,
+  onToast,
 }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -143,6 +146,7 @@ export const DeviceCard = memo(function DeviceCard({
     void copyToClipboard(device.serial).then((ok) => {
       if (!ok) return;
       setCopied(true);
+      onToast?.(`已复制设备序列号 ${device.serial}`, 'ok');
       if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
     });
@@ -163,6 +167,7 @@ export const DeviceCard = memo(function DeviceCard({
               {devices.map((d) => (
                 <option key={d.serial} value={d.serial}>
                   {d.model || d.serial} · {d.serial}
+                  {d.running ? ` [共享中${d.port ? ` :${d.port}` : ''}]` : ''}
                 </option>
               ))}
             </select>
@@ -190,6 +195,32 @@ export const DeviceCard = memo(function DeviceCard({
           </button>
         </div>
       </div>
+
+      {devices.length > 1 && (
+        <div className="device-tabs" role="tablist" aria-label="多台已连接设备">
+          {devices.map((d) => {
+            const active = d.serial === (device?.serial || selectedSerial);
+            return (
+              <button
+                key={d.serial}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`device-tab${active ? ' active' : ''}`}
+                onClick={() => onSelectSerial(d.serial)}
+                title={`${d.model || d.serial} (${d.serial})`}
+              >
+                <span
+                  className={`device-tab-dot${d.running ? ' running' : d.ready ? ' ready' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{d.model || d.serial}</span>
+                {d.running && d.port ? <span className="device-tab-port">:{d.port}</span> : null}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {device ? (
         <>
@@ -222,7 +253,9 @@ export const DeviceCard = memo(function DeviceCard({
             <div className="device-item">
               <span className="device-item-label">共享模式</span>
               <span className="device-item-value">
-                <span className="tag tag-ok">App 全隧道</span>
+                <span className="tag tag-ok">
+                  {device.running && device.port ? `App 全隧道 :${device.port}` : 'App 全隧道'}
+                </span>
               </span>
             </div>
             <div className="device-item">
@@ -311,7 +344,23 @@ export const DeviceCard = memo(function DeviceCard({
         </>
       ) : (
         <div className="device-empty">
-          {loading ? '正在读取已连接设备…' : '未检测到已连接的安卓设备'}
+          <div>{loading ? '正在读取已连接设备…' : '未检测到已连接的安卓设备'}</div>
+          {!loading && !adbError && (
+            <details className="onboard-guide">
+              <summary className="onboard-summary">首次使用？查看 3 步开启 USB 调试指南</summary>
+              <ol className="onboard-steps">
+                <li>
+                  <strong>开启开发者选项</strong>：手机「设置 → 关于手机」，连续点击「版本号 / OS 版本」7 次。
+                </li>
+                <li>
+                  <strong>开启 USB 调试</strong>：进入「开发者选项」打开「USB 调试」；小米 / HyperOS 需同时开启「USB 安装」。
+                </li>
+                <li>
+                  <strong>连接并授权</strong>：用数据线连电脑，选「传输文件」，手机弹窗点击「一律允许」，再点右上角刷新。
+                </li>
+              </ol>
+            </details>
+          )}
         </div>
       )}
 

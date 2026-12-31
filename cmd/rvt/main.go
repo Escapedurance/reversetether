@@ -73,6 +73,8 @@ func main() {
 
 		autoStarted     = flag.Bool("autostart", false, "内部使用：由开机启动项拉起")
 		elevated        = flag.Bool("elevated", false, "内部使用：由提权重启拉起，等待旧实例退出")
+		hotspotHelper   = flag.Bool("hotspot-helper", false, "内部使用：以独立提权进程运行热点控制面")
+		helperBootstrap = flag.String("helper-bootstrap", "", "内部使用：热点提权进程一次性引导文件路径")
 		enableAutostart = flag.Bool("enable-autostart", false, "写入开机自启项后退出")
 		dropAutostart   = flag.Bool("disable-autostart", false, "删除开机自启项后退出")
 	)
@@ -80,6 +82,14 @@ func main() {
 
 	if *showVer {
 		fmt.Printf("rvt %s\n", app.Version)
+		return
+	}
+
+	if *hotspotHelper {
+		if err := hotspot.RunHelper(*helperBootstrap, app.DetectUpstream); err != nil {
+			fmt.Fprintf(os.Stderr, "热点提权辅助进程退出: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -232,24 +242,9 @@ func main() {
 		ConfigureProxy:    hsMgr.ConfigureProxyBridge,
 		ConfigureDNS:      hsMgr.ConfigureDNSProtection,
 		ConfigureSecurity: hsMgr.ConfigureSecurity,
-		Elevate: func() error {
-			if hsMgr.IsAdmin() {
-				return nil
-			}
-			if err := hsMgr.ElevateSelf(); err != nil {
-				return err
-			}
-			// 新提权实例已通过 UAC 启动，延迟片刻返回响应后退出当前普通进程，让提权实例无缝接管。
-			go func() {
-				time.Sleep(180 * time.Millisecond)
-				_ = mgr.Stop()
-				hsMgr.ShutdownWithoutStop()
-				srv.Close()
-				releaseInstance()
-				os.Exit(0)
-			}()
-			return nil
-		},
+		// 遵循最小权限原则：仅以 UAC 拉起无 UI/无 ADB 的热点提权辅助进程，
+		// 主进程（WebView2 + WebAPI + 隧道中继）保持普通权限，不中断当前 USB 共享。
+		Elevate: hsMgr.ElevateHelper,
 	})
 	actual, err := srv.Listen(*addr)
 	if err != nil {

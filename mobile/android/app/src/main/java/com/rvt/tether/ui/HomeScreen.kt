@@ -64,6 +64,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -170,34 +172,44 @@ fun TetherScreen(
     }
 }
 
-/** 夜色里的光学背景：冷蓝月光钢 + 冰蓝极光为主，底部极淡香槟微光点缀。 */
+/** 柔粉 · 纯白 · 金属银 华丽奇幻光晕背景（白昼樱粉珍珠 / 暗夜蔷薇星纱）。 */
 @Composable
 private fun AmbientBackdrop(modifier: Modifier = Modifier) {
     val c = Rvt.c
-    val moonSteelGlow = if (c.isDark) Color(0x6633517A) else Color(0x2633517A)
-    val iceGlow = if (c.isDark) Color(0x285CC8FF) else Color(0x200284C7)
-    val champagneGlow = if (c.isDark) Color(0x1EE4B863) else Color(0x1AE4B863)
+    val pinkGlow = if (c.isDark) Color(0x36F09AC4) else Color(0x88F6BEDA)
+    val silverGlow = if (c.isDark) Color(0x2BCAD6EC) else Color(0x94D4DDEE)
+    val petalGlow = if (c.isDark) Color(0x26DA94C6) else Color(0x5CF4BAD6)
+    val pearlGlow = if (c.isDark) Color.Transparent else Color(0xB8FFFFFF)
 
     Canvas(modifier) {
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(moonSteelGlow, Color.Transparent),
+                colors = listOf(pinkGlow, Color.Transparent),
                 center = Offset(size.width * 0.14f, size.height * 0.08f),
-                radius = size.width * 0.95f,
+                radius = size.width * 0.96f,
             ),
         )
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(iceGlow, Color.Transparent),
-                center = Offset(size.width * 0.88f, size.height * 0.20f),
-                radius = size.width * 0.85f,
+                colors = listOf(silverGlow, Color.Transparent),
+                center = Offset(size.width * 0.88f, size.height * 0.18f),
+                radius = size.width * 0.86f,
             ),
         )
+        if (!c.isDark) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(pearlGlow, Color.Transparent),
+                    center = Offset(size.width * 0.42f, size.height * 0.46f),
+                    radius = size.width * 0.72f,
+                ),
+            )
+        }
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(champagneGlow, Color.Transparent),
-                center = Offset(size.width * 0.54f, size.height * 0.94f),
-                radius = size.width * 0.88f,
+                colors = listOf(petalGlow, Color.Transparent),
+                center = Offset(size.width * 0.56f, size.height * 0.94f),
+                radius = size.width * 0.90f,
             ),
         )
     }
@@ -217,12 +229,16 @@ private fun Header(
     ) {
         Box(
             modifier = Modifier
-                .size(42.dp)
-                .telemetryCard(
+                .size(44.dp)
+                .telemetryGradientCard(
                     shape = RoundedCornerShape(16.dp),
-                    background = c.card,
-                    borderColor = c.line,
-                    elevation = 10.dp,
+                    brush = if (c.isDark) {
+                        Brush.linearGradient(listOf(Color(0xEB3A2A48), Color(0xDB241A30)))
+                    } else {
+                        Brush.linearGradient(listOf(Color(0xF5FFFFFF), Color(0xDFF9E0ED)))
+                    },
+                    borderColor = c.silver,
+                    elevation = 8.dp,
                     shadowColor = c.shadowInk,
                 ),
             contentAlignment = Alignment.Center,
@@ -235,10 +251,11 @@ private fun Header(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = "反向网络共享",
-                fontSize = 17.sp,
+                fontFamily = FontFamily.Serif,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.text,
-                letterSpacing = (-0.2).sp,
+                letterSpacing = 0.4.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -373,22 +390,22 @@ private fun HeroControlCard(
     val c = Rvt.c
     val shape = RoundedCornerShape(RvtRadius.Hero)
     val cardBrush = when {
-        running && c.isDark -> Brush.verticalGradient(
-            listOf(Color(0x1EFFFFFF), Color(0x14FFFFFF)),
+        running && c.isDark -> Brush.linearGradient(
+            listOf(Color(0xD438223A), Color(0xCC221A2E), Color(0xCC242236)),
         )
-        running -> Brush.verticalGradient(
-            listOf(Color(0xD6FFFFFF), Color(0xB8FFFFFF)),
+        running -> Brush.linearGradient(
+            listOf(Color(0xEBFFF6FB), Color(0xE6FFFFFF), Color(0xE6F2F6FD)),
         )
         hasError && c.isDark -> Brush.verticalGradient(
-            listOf(Color(0x24F26B7A), Color(0x14FFFFFF)),
+            listOf(Color(0x28F47293), c.card),
         )
         hasError -> Brush.verticalGradient(
-            listOf(Color(0xFFFFF4F6), c.card),
+            listOf(Color(0xF5FFF2F6), c.card),
         )
         else -> Brush.verticalGradient(listOf(c.cardAlt, c.card))
     }
     val borderColor = when {
-        running -> c.emeraldBorder
+        running -> c.lakeBorder
         hasError -> c.badBorder
         else -> c.line
     }
@@ -400,10 +417,13 @@ private fun HeroControlCard(
                 shape = shape,
                 brush = cardBrush,
                 borderColor = borderColor,
-                elevation = if (running) 10.dp else 6.dp,
-                shadowColor = if (running) c.emerald else c.shadowInk,
+                elevation = if (running) 12.dp else 8.dp,
+                shadowColor = if (running) c.champagne else c.shadowInk,
+                filigree = true,
+                ornateCorners = true,
+                cornerRadius = RvtRadius.Hero,
             )
-            .padding(18.dp),
+            .padding(20.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TunnelStatusRing(
@@ -420,11 +440,12 @@ private fun HeroControlCard(
                         hasError -> "隧道启动失败"
                         else -> "准备就绪"
                     },
+                    fontFamily = FontFamily.Serif,
                     fontSize = 20.sp,
                     lineHeight = 24.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (hasError) c.badText else c.text,
-                    letterSpacing = (-0.3).sp,
+                    letterSpacing = 0.2.sp,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TechTag("RVTM 双通道", active = running)
@@ -572,7 +593,7 @@ private fun TunnelStatusRing(running: Boolean, hasError: Boolean, modifier: Modi
 
         if (running) {
             drawArc(
-                color = c.lake.copy(alpha = 0.55f),
+                color = c.silver.copy(alpha = 0.72f),
                 startAngle = sweep + 115f,
                 sweepAngle = 55f,
                 useCenter = false,
@@ -581,7 +602,7 @@ private fun TunnelStatusRing(running: Boolean, hasError: Boolean, modifier: Modi
                 style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
             drawArc(
-                brush = Brush.sweepGradient(listOf(c.emerald, c.lake, c.emerald)),
+                brush = Brush.sweepGradient(listOf(c.champagne, c.silver, c.champagne)),
                 startAngle = sweep,
                 sweepAngle = 105f,
                 useCenter = false,
@@ -602,9 +623,9 @@ private fun TunnelStatusRing(running: Boolean, hasError: Boolean, modifier: Modi
         }
 
         val coreColor = when {
-            running -> c.emerald
+            running -> c.champagne
             hasError -> c.bad
-            else -> c.mute.copy(alpha = 0.6f)
+            else -> c.silver
         }
         drawCircle(
             color = coreColor.copy(alpha = 0.18f),
@@ -623,17 +644,27 @@ private fun TunnelStatusRing(running: Boolean, hasError: Boolean, modifier: Modi
 private fun PrimaryActionButton(running: Boolean, busy: Boolean, onClick: () -> Unit) {
     val c = Rvt.c
     val shape = RoundedCornerShape(RvtRadius.Pill)
-    val bgBrush = if (running) {
-        Brush.horizontalGradient(listOf(c.badSoft, c.bad.copy(alpha = 0.22f)))
-    } else {
-        Brush.horizontalGradient(listOf(c.champagne, c.champagne.copy(alpha = 0.92f)))
+    val bgBrush = when {
+        running && c.isDark -> Brush.horizontalGradient(
+            listOf(Color(0x57F47293), Color(0x42D2446A)),
+        )
+        running -> Brush.horizontalGradient(
+            listOf(Color(0xFFE05A84), Color(0xFFC83D68)),
+        )
+        c.isDark -> Brush.horizontalGradient(
+            listOf(Color(0xFFF5B4D1), Color(0xFFE484B0), Color(0xFFCF6D9C)),
+        )
+        else -> Brush.horizontalGradient(
+            listOf(Color(0xFFF3A6C7), Color(0xFFE07AA7), Color(0xFFCB6595)),
+        )
     }
-    val borderColor = if (running) c.badBorder else Color.Transparent
-    val contentColor = when {
-        busy -> if (running) c.badText.copy(alpha = 0.6f) else Color(0xFF060A13).copy(alpha = 0.65f)
-        running -> c.badText
-        else -> Color(0xFF060A13)
+    val borderColor = if (running) c.badBorder else Color.White.copy(alpha = if (c.isDark) 0.45f else 0.78f)
+    val activeText = when {
+        running -> Color.White
+        c.isDark -> Color(0xFF1F0E1B)
+        else -> Color.White
     }
+    val contentColor = if (busy) activeText.copy(alpha = 0.68f) else activeText
 
     Box(
         modifier = Modifier
@@ -648,8 +679,8 @@ private fun PrimaryActionButton(running: Boolean, busy: Boolean, onClick: () -> 
                 shape = shape,
                 brush = bgBrush,
                 borderColor = borderColor,
-                elevation = if (running || busy) 0.dp else 12.dp,
-                shadowColor = c.champagne,
+                elevation = if (busy) 0.dp else 10.dp,
+                shadowColor = if (running) c.bad else c.champagne,
             )
             .padding(vertical = 15.dp),
         contentAlignment = Alignment.Center,
@@ -756,7 +787,7 @@ private fun RateSection(running: Boolean) {
             label = "下行速度",
             arrow = "↓",
             accent = c.down,
-            softBg = c.emeraldSoft,
+            softBg = c.lakeSoft,
             speed = speedParts(down),
             total = TetherState.human(TetherState.bytesDown),
             peak = if (downPeak > 0) speedParts(downPeak).let { "${it.first} ${it.second}" } else null,
@@ -768,7 +799,7 @@ private fun RateSection(running: Boolean) {
             label = "上行速度",
             arrow = "↑",
             accent = c.up,
-            softBg = c.lakeSoft,
+            softBg = c.up.copy(alpha = 0.14f),
             speed = speedParts(up),
             total = TetherState.human(TetherState.bytesUp),
             peak = if (upPeak > 0) speedParts(upPeak).let { "${it.first} ${it.second}" } else null,
@@ -1105,17 +1136,20 @@ private fun GuideStep(index: Int, text: String) {
     ) {
         Box(
             modifier = Modifier
-                .size(21.dp)
+                .padding(top = 1.dp)
+                .size(24.dp)
                 .clip(CircleShape)
-                .background(c.emeraldSoft)
-                .border(1.dp, c.emeraldBorder, CircleShape),
+                .background(c.lakeSoft)
+                .border(1.dp, c.lakeBorder, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = index.toString(),
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
+                lineHeight = 12.sp,
                 fontWeight = FontWeight.Bold,
-                color = c.emeraldDeep,
+                color = c.lake,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
             )
         }
         Text(
@@ -1161,7 +1195,8 @@ private fun SectionCard(
         ) {
             Text(
                 text = title,
-                fontSize = 13.5.sp,
+                fontFamily = FontFamily.Serif,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.text,
             )

@@ -30,6 +30,7 @@ func TestFrontendContractSync(t *testing.T) {
 		{"RelayStatus", RelayStatus{}},
 		{"DiagnoseItem", DiagnoseItem{}},
 		{"DiagnoseReport", DiagnoseReport{}},
+		{"RulesStatus", RulesStatus{}},
 		{"LinkStatus", LinkStatus{}},
 		{"AttachmentInfo", AttachmentInfo{}},
 		{"AttachmentsState", AttachmentsState{}},

@@ -6,11 +6,39 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+type runtimeReconciler struct {
+	mu          sync.Mutex
+	lastRunning int // 0=未初始化, 1=已停止, 2=运行中
+}
+
+// shouldRun 判断只读轮询中是否需要触发一次状态同步（仅在首次或运行态跳变时返回 true）。
+func (r *runtimeReconciler) shouldRun(running bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	want := 1
+	if running {
+		want = 2
+	}
+	if r.lastRunning == want {
+		return false
+	}
+	prev := r.lastRunning
+	r.lastRunning = want
+	// 首次轮询即处于未运行状态时无需执行停止清理。
+	if prev == 0 && !running {
+		return false
+	}
+	return true
+}
+
+var hotspotReconciler runtimeReconciler
 
 // collectShareProfiles 枚举系统内所有可供共享的连接配置文件，并定位目标 profile。
 func collectShareProfiles(wantID string) (profiles []ShareProfile, target *comObj, targetInfo ShareProfile, err error) {
@@ -415,18 +443,20 @@ func readStatus(mgr *comObj, profiles []ShareProfile, active ShareProfile, errMs
 	}
 
 	traffic, gw := sampleHotspotTraffic(running)
-	if running {
-		if idx, gwIP := findHotspotAdapter(); idx != 0 && gwIP != "" {
-			if IsAdmin() {
-				_ = ensureAllRoutingForwarding(idx)
+	if hotspotReconciler.shouldRun(running) {
+		if running {
+			if idx, gwIP := findHotspotAdapter(); idx != 0 && gwIP != "" {
+				if IsAdmin() {
+					_ = ensureAllRoutingForwarding(idx)
+				}
+				optimizeWLANForHotspot()
+				ensureFallbackDHCP(idx, gwIP)
 			}
-			optimizeWLANForHotspot()
-			ensureFallbackDHCP(idx, gwIP)
+		} else {
+			restoreWLANAfterHotspot()
+			CleanupFallbackDHCP()
+			CleanupSelfRouterNAT()
 		}
-	} else {
-		restoreWLANAfterHotspot()
-		CleanupFallbackDHCP()
-		CleanupSelfRouterNAT()
 	}
 
 	var clientList []Client

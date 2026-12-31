@@ -3,6 +3,8 @@ package adb
 import (
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -173,6 +175,86 @@ func (c *Client) InstallAPK(localPath string) error {
 	return nil
 }
 
+func isHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// ListPackages 列出设备上已安装的第三方应用包名（按字母序去重），供分应用排除勾选。
+func (c *Client) ListPackages() ([]string, error) {
+	out, err := c.Shell("pm", "list", "packages", "-3")
+	if err != nil && strings.TrimSpace(out) == "" {
+		return nil, fmt.Errorf("读取设备应用列表失败: %w", err)
+	}
+	seen := make(map[string]struct{})
+	var pkgs []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "package:") {
+			continue
+		}
+		pkg := strings.TrimSpace(strings.TrimPrefix(line, "package:"))
+		if pkg == "" || !isSafePackageName(pkg) {
+			continue
+		}
+		if _, dup := seen[pkg]; dup {
+			continue
+		}
+		seen[pkg] = struct{}{}
+		pkgs = append(pkgs, pkg)
+	}
+	sort.Strings(pkgs)
+	return pkgs, nil
+}
+
+func isSafePackageName(pkg string) bool {
+	if pkg == "" || len(pkg) > 160 {
+		return false
+	}
+	for i := 0; i < len(pkg); i++ {
+		c := pkg[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// SanitizeBypassApps 清洗逗号/空白/换行分隔的排除包名列表，返回去重后的逗号拼接串。
+func SanitizeBypassApps(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
+	})
+	seen := make(map[string]struct{}, len(fields))
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		f = strings.TrimSpace(f)
+		if !isSafePackageName(f) {
+			continue
+		}
+		if _, dup := seen[f]; dup {
+			continue
+		}
+		seen[f] = struct{}{}
+		out = append(out, f)
+	}
+	return strings.Join(out, ",")
+}
+
 // LaunchTetherApp 拉起手机端隧道应用并自动开始连接。
 //
 // dns 必须是手机能访问到的上游 DNS（例如电脑探测到的 223.5.5.5），
@@ -180,14 +262,33 @@ func (c *Client) InstallAPK(localPath string) error {
 // 表现为应用全部"没有网络"，而链路看起来是连上的。
 // keyHex 为可选的 64 字符十六进制 256-bit 会话密钥，用于启用 RVTS (AES-256-GCM) 加密认证。
 func (c *Client) LaunchTetherApp(pkg string, port int, dns string, keyHex string) (string, error) {
-	cmd := fmt.Sprintf(
-		"am start -n %s/.MainActivity --ei tunnel_port %d --es tunnel_dns %s --ez autostart true",
-		pkg, port, dns)
-	if keyHex != "" {
-		cmd += fmt.Sprintf(" --es tunnel_key %s", keyHex)
+	return c.LaunchTetherAppWithOptions(pkg, port, dns, keyHex, false, "")
+}
+
+// LaunchTetherAppWithOptions 拉起手机端隧道应用，支持透传可选 IPv6 开关与分应用排除包名列表。
+func (c *Client) LaunchTetherAppWithOptions(pkg string, port int, dns string, keyHex string, enableIPv6 bool, bypassApps string) (string, error) {
+	if !isSafeShellToken(pkg) || port < 1 || port > 65535 || !isSafeShellToken(dns) {
+		return "", fmt.Errorf("非法的启动参数: pkg=%q port=%d dns=%q", pkg, port, dns)
 	}
-	out, err := c.Shell(cmd)
-	return out, err
+	if keyHex != "" && !isHexString(keyHex) {
+		return "", fmt.Errorf("非法的会话密钥格式")
+	}
+	args := []string{
+		"am", "start", "-n", pkg + "/.MainActivity",
+		"--ei", "tunnel_port", strconv.Itoa(port),
+		"--es", "tunnel_dns", dns,
+		"--ez", "autostart", "true",
+	}
+	if keyHex != "" {
+		args = append(args, "--es", "tunnel_key", keyHex)
+	}
+	if enableIPv6 {
+		args = append(args, "--ez", "enable_ipv6", "true")
+	}
+	if cleaned := SanitizeBypassApps(bypassApps); cleaned != "" {
+		args = append(args, "--es", "bypass_apps", cleaned)
+	}
+	return c.Shell(args...)
 }
 
 // APKRunning 判断手机端应用的进程是否存活。

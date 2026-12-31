@@ -1,0 +1,385 @@
+name: Release Portable Bundle
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布版本号标签（如 v2.1.0，用于版本注入与手动发布）'
+        required: false
+        default: ''
+      publish:
+        description: '是否创建/更新 GitHub Release（需填写 tag）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-apk:
+    name: 构建 Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+          cache-dependency-path: mobile/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: 构建 16KB 对齐 Go 核心 (core.aar)
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_DIR="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n1)"
+          if [ -z "${NDK_DIR}" ]; then
+            echo "未找到 Android NDK" >&2
+            exit 1
+          fi
+          export ANDROID_NDK_HOME="${NDK_DIR}"
+          export CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
+          export PATH="$(go env GOPATH)/bin:${PATH}"
+          MOBILE_VER="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
+          go install "golang.org/x/mobile/cmd/gomobile@${MOBILE_VER}"
+          go install "golang.org/x/mobile/cmd/gobind@${MOBILE_VER}"
+          gomobile init
+          mkdir -p android/app/libs
+          gomobile bind \
+            -target=android/arm64,android/arm \
+            -androidapi 26 \
+            -javapkg=com.rvt \
+            -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+            -o android/app/libs/core.aar ./core
+
+      - name: 编译并校验 APK（支持可选 Release 签名）
+        working-directory: mobile/android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(command -v sdkmanager || echo "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")"
+          if [ -x "${SDKMANAGER}" ]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+          fi
+
+          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}/build-tools/"* 2>/dev/null | sort -V | tail -n1)"
+          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "==> 检测到 ANDROID_KEYSTORE_BASE64，构建并签名 Release APK"
+            gradle assembleRelease --no-daemon
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+            ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+            KEYSTORE_FILE="${RUNNER_TEMP}/rvt-release.jks"
+            trap 'rm -f "${KEYSTORE_FILE}"' EXIT
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_FILE}"
+            "${ZIPALIGN}" -f -p -P 16 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+            "${APKSIGNER}" sign \
+              --ks "${KEYSTORE_FILE}" \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD:-${ANDROID_KEYSTORE_PASSWORD}}" \
+              --out ../../rvt-tether.apk \
+              "${ALIGNED_APK}"
+            "${APKSIGNER}" verify --verbose ../../rvt-tether.apk
+          else
+            echo "::notice::未配置 ANDROID_KEYSTORE_BASE64，回退为 Debug 签名 APK"
+            gradle assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../../rvt-tether.apk
+          fi
+
+          if [ -x "${ZIPALIGN}" ]; then
+            "${ZIPALIGN}" -c -P 16 4 ../../rvt-tether.apk
+          fi
+
+      - name: 生成 APK 构建溯源证明
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: rvt-tether.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rvt-tether-apk
+          path: rvt-tether.apk
+          retention-days: 7
+
+  build-windows:
+    name: 构建 Windows 便携版
+    needs: [build-apk]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+
+      - name: 解析发布版本号并同步 Windows 资源信息
+        id: version
+        shell: pwsh
+        run: |
+          $rawTag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } elseif ('${{ inputs.tag }}') { '${{ inputs.tag }}' } else { 'v2.1.0' }
+          $ver = $rawTag.TrimStart('v')
+          $numVer = if ($ver -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { '2.1.0' }
+          $winVer = "$numVer.0"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Release version: $ver (Windows resource: $winVer)"
+
+          $winresPath = "winres/winres.json"
+          $json = Get-Content $winresPath -Raw -Encoding utf8 | ConvertFrom-Json
+          $json.RT_MANIFEST.'#1'.'0409'.identity.version = $winVer
+          $json.RT_VERSION.'#1'.'0000'.fixed.file_version = $winVer
+          $json.RT_VERSION.'#1'.'0000'.fixed.product_version = $winVer
+          $json.RT_VERSION.'#1'.'0000'.info.'0409'.FileVersion = $ver
+          $json.RT_VERSION.'#1'.'0000'.info.'0409'.ProductVersion = $ver
+          $json | ConvertTo-Json -Depth 10 | Set-Content $winresPath -Encoding utf8
+
+          go install github.com/tc-hib/go-winres@latest
+          $goBin = Join-Path (go env GOPATH) "bin"
+          & (Join-Path $goBin "go-winres.exe") make --arch "amd64" --in "winres/winres.json" --out "cmd/rvt/rsrc"
+
+      - name: 构建前端并同步嵌入目录
+        working-directory: web
+        shell: pwsh
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+          if (Test-Path ..\internal\assets\dist) { Remove-Item ..\internal\assets\dist -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path ..\internal\assets\dist | Out-Null
+          Copy-Item dist\* ..\internal\assets\dist -Recurse -Force
+
+      - name: 编译 Windows GUI 可执行文件（不启用混淆以降低杀软误报）
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $ver = '${{ steps.version.outputs.version }}'
+          New-Item -ItemType Directory -Force -Path release-bundle | Out-Null
+          go build -trimpath -ldflags "-s -w -H=windowsgui -buildid= -X github.com/Escapedurance/reversetether/internal/app.Version=$ver" -o release-bundle\rvt.exe ./cmd/rvt
+
+      - name: Authenticode 代码签名（配置证书 Secret 时自动启用）
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:WINDOWS_SIGN_PFX_BASE64) {
+            Write-Host "::notice::未配置 WINDOWS_SIGN_PFX_BASE64，跳过 Windows Authenticode 签名。"
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "rvt-codesign.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64))
+            $secPwd = ConvertTo-SecureString -String $env:WINDOWS_SIGN_PFX_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $secPwd
+
+            $signed = $false
+            foreach ($ts in @("http://timestamp.digicert.com", "http://timestamp.sectigo.com")) {
+              $sig = Set-AuthenticodeSignature -FilePath release-bundle\rvt.exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $ts
+              if ($sig.Status -eq "Valid" -or ($sig.SignerCertificate -and $sig.TimeStamperCertificate)) {
+                Write-Host "签名成功（时间戳 $ts）: $($cert.Subject) [$($sig.Status)]"
+                $signed = $true
+                break
+              }
+              Write-Host "::warning::时间戳服务 $ts 返回状态 $($sig.Status)，尝试备用服务"
+            }
+            if (-not $signed) {
+              throw "Authenticode 签名失败，所有时间戳服务均不可用"
+            }
+            Get-AuthenticodeSignature release-bundle\rvt.exe | Format-List Status,StatusMessage,SignerCertificate,TimeStamperCertificate
+          }
+          finally {
+            if (Test-Path $pfxPath) { Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue }
+          }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rvt-tether-apk
+          path: release-bundle
+
+      - name: 打包 Windows 便携版 ZIP（不附带 .vbs 以避免安全软件误报）
+        shell: pwsh
+        run: |
+          Copy-Item README.md release-bundle\README.md
+          if (Test-Path LICENSE) { Copy-Item LICENSE release-bundle\LICENSE }
+          Compress-Archive -Path release-bundle\* -DestinationPath reversetether-windows-amd64.zip -Force
+
+      - name: 生成 Windows 产物构建溯源证明
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: reversetether-windows-amd64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: reversetether-windows-amd64.zip
+          retention-days: 14
+
+  build-unix:
+    name: 构建 ${{ matrix.label }}
+    needs: [build-apk]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux amd64
+            runner: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            artifact: reversetether-linux-amd64.tar.gz
+          - label: macOS arm64
+            runner: macos-latest
+            goos: darwin
+            goarch: arm64
+            artifact: reversetether-darwin-arm64.tar.gz
+          - label: macOS amd64
+            runner: macos-latest
+            goos: darwin
+            goarch: amd64
+            artifact: reversetether-darwin-amd64.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+
+      - name: 构建前端并同步嵌入目录
+        working-directory: web
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+          rm -rf ../internal/assets/dist
+          mkdir -p ../internal/assets/dist
+          cp -r dist/. ../internal/assets/dist/
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rvt-tether-apk
+          path: release-bundle
+
+      - name: 编译并打包 ${{ matrix.label }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          RAW_TAG="${GITHUB_REF_NAME}"
+          if [[ ! "${RAW_TAG}" =~ ^v ]]; then
+            RAW_TAG="${{ inputs.tag }}"
+          fi
+          VER="${RAW_TAG#v}"
+          VER="${VER:-2.1.0}"
+
+          mkdir -p release-bundle
+          CGO_ENABLED=0 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
+            go build -trimpath \
+              -ldflags "-s -w -buildid= -X github.com/Escapedurance/reversetether/internal/app.Version=${VER}" \
+              -o release-bundle/rvt ./cmd/rvt
+          chmod +x release-bundle/rvt
+          cp README.md release-bundle/README.md
+          if [ -f LICENSE ]; then cp LICENSE release-bundle/LICENSE; fi
+          tar -czf "${{ matrix.artifact }}" -C release-bundle .
+
+      - name: 生成 ${{ matrix.label }} 构建溯源证明
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ matrix.artifact }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ matrix.artifact }}
+          retention-days: 14
+
+  publish-release:
+    name: 发布 GitHub Release
+    needs: [build-apk, build-windows, build-unix]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: 生成 SHA256SUMS.txt
+        working-directory: release-assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum \
+            reversetether-windows-amd64.zip \
+            reversetether-darwin-arm64.tar.gz \
+            reversetether-darwin-amd64.tar.gz \
+            reversetether-linux-amd64.tar.gz \
+            rvt-tether.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "${TAG}" =~ ^v ]]; then
+            TAG="${{ inputs.tag }}"
+          fi
+
+          ASSETS=(
+            release-assets/reversetether-windows-amd64.zip
+            release-assets/reversetether-darwin-arm64.tar.gz
+            release-assets/reversetether-darwin-amd64.tar.gz
+            release-assets/reversetether-linux-amd64.tar.gz
+            release-assets/rvt-tether.apk
+            release-assets/SHA256SUMS.txt
+          )
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${TAG}" "${ASSETS[@]}" \
+              --title "反向网络共享 ${TAG}" \
+              --generate-notes
+          fi

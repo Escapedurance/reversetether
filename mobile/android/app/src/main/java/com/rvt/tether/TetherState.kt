@@ -23,6 +23,10 @@ object TetherState {
     var lastError by mutableStateOf<String?>(null)
     var logs by mutableStateOf("")
 
+    /** 仅驻留进程内存的当前会话 RVTS 密钥（不落盘、不留在 Intent），供同会话内手机端手动重连复用。 */
+    @Volatile
+    var sessionKey: String = ""
+
     /** 解析 Go 核心返回的状态 JSON。 */
     fun apply(json: String) {
         try {

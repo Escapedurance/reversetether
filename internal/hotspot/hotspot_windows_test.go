@@ -401,3 +401,28 @@ func TestStartStopOnRealAdapter(t *testing.T) {
 		t.Fatalf("Stop 之后 Fallback DHCP 应已停止清理")
 	}
 }
+
+func TestRuntimeReconcilerIdempotent(t *testing.T) {
+	var r runtimeReconciler
+	// 首次轮询即未运行：不应触发清理
+	if r.shouldRun(false) {
+		t.Fatal("首次未运行不应触发清理")
+	}
+	if r.shouldRun(false) {
+		t.Fatal("连续未运行不应重复触发")
+	}
+	// 跳变为运行中：应触发一次初始化
+	if !r.shouldRun(true) {
+		t.Fatal("首次进入运行中应触发一次")
+	}
+	if r.shouldRun(true) {
+		t.Fatal("持续运行中不应重复触发")
+	}
+	// 从运行中跳变为停止：应触发一次清理
+	if !r.shouldRun(false) {
+		t.Fatal("从运行变为停止应触发一次清理")
+	}
+	if r.shouldRun(false) {
+		t.Fatal("停止后连续轮询不应重复清理")
+	}
+}

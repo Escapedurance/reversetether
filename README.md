@@ -18,7 +18,18 @@
 
 ## 快速开始
 
-仓库里**不含预编译的 exe**（二进制产物不入库），首次使用需要先构建一次：
+### 方式一：下载预编译 Release（推荐）
+
+前往 GitHub Releases 页面下载对应平台的便携压缩包（内置 `rvt` 与 `rvt-tether.apk`，解压即用，无需安装 Go/Node）：
+
+- Windows：`reversetether-windows-amd64.zip`（解压后直接双击 `rvt.exe`）
+- macOS：`reversetether-darwin-arm64.tar.gz`（Apple Silicon）/ `reversetether-darwin-amd64.tar.gz`
+- Linux：`reversetether-linux-amd64.tar.gz`
+- 校验：`SHA256SUMS.txt` 校验文件哈希，或用 `gh attestation verify <文件> --repo Escapedurance/reversetether` 验证 GitHub Actions 构建溯源证明。
+
+### 方式二：从源码构建
+
+仓库源码分支**不含预编译的 exe**（二进制产物不入库），从源码运行需先构建一次：
 
 ```bash
 git clone https://github.com/Escapedurance/reversetether.git
@@ -317,16 +328,19 @@ rvt.exe -disable-autostart    :: 删除
 绕过的办法有两个：在火绒「安全设置 → 系统加固」里放行本程序，再点开关；
 或者按 `Win+R` 输入 `shell:startup`，把 `rvt.exe` 的快捷方式手动拖进「启动」文件夹。
 
-**降低杀软误报**。exe 里嵌入了完整的 `VERSIONINFO`（产品名、描述、版本、版权）和图标，
-属性页看起来是正常软件而不是匿名 Go 二进制。资源定义在 `winres/winres.json`，
-由 `build.ps1` 在编译前用 [go-winres](https://github.com/tc-hib/go-winres) 生成 `.syso`：
+**降低杀软误报与代码签名**。
+
+- **元数据与按需提权**：`winres/winres.json` 嵌入了完整的 `VERSIONINFO`、图标与 `as invoker` Manifest（仅在开启热点进阶功能时通过独立辅助进程按需触发 UAC），既避免每次启动弹 UAC 或阻断 `HKCU\Run` 开机自启，也能显著降低杀软启发式风险分。`build.ps1` 会调用 [go-winres](https://github.com/tc-hib/go-winres) 生成 `.syso`（未安装则沿用已有 `.syso`）。
+- **Release 打包防误报策略**：`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时自动构建多平台预编译包、16KB 对齐 APK、统一 `SHA256SUMS.txt` 以及 GitHub Build Provenance 溯源证明；**Release 构建默认不开启 `garble` 混淆，也不在便携 ZIP 内附带 `.vbs` 脚本**，避免触发 Windows Defender / SmartScreen / 火绒的误报规则。
+- **CI 自动签名（可选）**：在 GitHub 仓库 Secrets 中配置 `WINDOWS_SIGN_PFX_BASE64` 与 `WINDOWS_SIGN_PFX_PASSWORD` 后，Release 流程会自动为 `rvt.exe` 添加 SHA-256 Authenticode 签名与 RFC3161 时间戳（DigiCert / Sectigo）；配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 后，自动签名 Release APK。未配置时平滑跳过/回退，不阻断发布。
+- **本地自签名证书**：个人本地编译可一键生成并信任本机代码签名证书，消除本机未知发布者警告：
 
 ```powershell
-go install github.com/tc-hib/go-winres@latest
+.\scripts\setup-dev-cert.ps1 -InstallTrust
+.\build.ps1 desktop
 ```
 
-没装 go-winres 时会沿用已存在的 `.syso`，不会导致构建失败。图标由
-`python winres/make-icon.py` 生成（只需 Pillow）。
+> 若公开分发给其他用户，自签名证书无法被他人电脑默认信任，仍需商业代码签名证书（或 Azure Trusted Signing / SignPath），并在发版后通过 Microsoft Security Intelligence / 火绒误报反馈渠道提交白名单样本。
 
 **防止误伤正在运行的实例**。启动时的「残留系统代理清理」会先确认手机上指向的端口
 **在本机是否仍有人监听**；有人在监听就说明那是另一个活着的实例，跳过清理。

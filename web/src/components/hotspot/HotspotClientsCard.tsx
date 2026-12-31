@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { HotspotClient } from '../../types';
 import { clientKind } from './helpers';
 import { DeviceKindIcon } from './icons';
@@ -13,7 +14,7 @@ interface HotspotClientsCardProps {
   onElevate: () => Promise<void>;
 }
 
-export function HotspotClientsCard({
+export const HotspotClientsCard = memo(function HotspotClientsCard({
   running,
   busy,
   isAdmin,
@@ -98,4 +99,4 @@ export function HotspotClientsCard({
       )}
     </section>
   );
-}
+});
