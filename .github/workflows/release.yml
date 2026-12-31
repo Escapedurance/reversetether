@@ -273,93 +273,9 @@ jobs:
             reversetether-windows-amd64-setup.exe
           retention-days: 14
 
-  build-unix:
-    name: 构建 ${{ matrix.label }}
-    needs: [build-apk]
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Linux amd64
-            runner: ubuntu-latest
-            goos: linux
-            goarch: amd64
-            artifact: reversetether-linux-amd64.tar.gz
-          - label: macOS arm64
-            runner: macos-latest
-            goos: darwin
-            goarch: arm64
-            artifact: reversetether-darwin-arm64.tar.gz
-          - label: macOS amd64
-            runner: macos-latest
-            goos: darwin
-            goarch: amd64
-            artifact: reversetether-darwin-amd64.tar.gz
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27'
-          cache: true
-
-      - name: 构建前端并同步嵌入目录
-        working-directory: web
-        shell: bash
-        run: |
-          npm ci
-          npm run build
-          rm -rf ../internal/assets/dist
-          mkdir -p ../internal/assets/dist
-          cp -r dist/. ../internal/assets/dist/
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: rvt-tether-apk
-          path: release-bundle
-
-      - name: 编译并打包 ${{ matrix.label }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          RAW_TAG="${GITHUB_REF_NAME}"
-          if [[ ! "${RAW_TAG}" =~ ^v ]]; then
-            RAW_TAG="${{ inputs.tag }}"
-          fi
-          VER="${RAW_TAG#v}"
-          VER="${VER:-2.1.0}"
-
-          mkdir -p release-bundle
-          CGO_ENABLED=0 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
-            go build -trimpath \
-              -ldflags "-s -w -buildid= -X github.com/Escapedurance/reversetether/internal/app.Version=${VER}" \
-              -o release-bundle/rvt ./cmd/rvt
-          chmod +x release-bundle/rvt
-          cp README.md release-bundle/README.md
-          if [ -f LICENSE ]; then cp LICENSE release-bundle/LICENSE; fi
-          tar -czf "${{ matrix.artifact }}" -C release-bundle .
-
-      - name: 生成 ${{ matrix.label }} 构建溯源证明
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: ${{ matrix.artifact }}
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ matrix.artifact }}
-          retention-days: 14
-
   publish-release:
     name: 发布 GitHub Release
-    needs: [build-apk, build-windows, build-unix]
+    needs: [build-apk, build-windows]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.tag != '')
     runs-on: ubuntu-latest
     steps:
@@ -376,9 +292,6 @@ jobs:
           sha256sum \
             reversetether-windows-amd64-setup.exe \
             reversetether-windows-amd64.zip \
-            reversetether-darwin-arm64.tar.gz \
-            reversetether-darwin-amd64.tar.gz \
-            reversetether-linux-amd64.tar.gz \
             rvt-tether.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -396,14 +309,14 @@ jobs:
           ASSETS=(
             release-assets/reversetether-windows-amd64-setup.exe
             release-assets/reversetether-windows-amd64.zip
-            release-assets/reversetether-darwin-arm64.tar.gz
-            release-assets/reversetether-darwin-amd64.tar.gz
-            release-assets/reversetether-linux-amd64.tar.gz
             release-assets/rvt-tether.apk
             release-assets/SHA256SUMS.txt
           )
 
           if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            for old in reversetether-darwin-arm64.tar.gz reversetether-darwin-amd64.tar.gz reversetether-linux-amd64.tar.gz; do
+              gh release delete-asset "${TAG}" "${old}" -R "${GITHUB_REPOSITORY}" -y 2>/dev/null || true
+            done
             gh release upload "${TAG}" "${ASSETS[@]}" -R "${GITHUB_REPOSITORY}" --clobber
           else
             gh release create "${TAG}" "${ASSETS[@]}" \
