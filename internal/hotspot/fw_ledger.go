@@ -8,12 +8,13 @@ import (
 	"strings"
 )
 
-const fwLedgerFileName = "fw-rules-ledger.json"
+const fwLedgerFileName = "fw-rules-ledger.json" //nolint:unused // 仅在 Windows 平台使用
 
 type fwRuleLedger struct {
 	Rules []string `json:"rules"`
 }
 
+//nolint:unused // 仅在 Windows 平台使用
 func defaultFWLedgerPath() string {
 	dir, err := os.UserCacheDir()
 	if err != nil || strings.TrimSpace(dir) == "" {

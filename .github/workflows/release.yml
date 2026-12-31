@@ -237,15 +237,40 @@ jobs:
           if (Test-Path LICENSE) { Copy-Item LICENSE release-bundle\LICENSE }
           Compress-Archive -Path release-bundle\* -DestinationPath reversetether-windows-amd64.zip -Force
 
+      - name: 构建 Windows EXE 安装程序（Inno Setup）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '${{ steps.version.outputs.version }}'
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $iscc) {
+            foreach ($cand in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path $cand) { $iscc = $cand; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "未找到 Inno Setup 编译器 (ISCC.exe)"
+          }
+          & $iscc "/DAppVersion=$ver" "/DBundleDir=..\release-bundle" "/DOutputDir=.." "/DOutputBaseName=reversetether-windows-amd64-setup" "installer\reversetether.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC 编译安装程序失败" }
+
       - name: 生成 Windows 产物构建溯源证明
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: reversetether-windows-amd64.zip
+          subject-path: |
+            reversetether-windows-amd64.zip
+            reversetether-windows-amd64-setup.exe
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: reversetether-windows-amd64.zip
+          path: |
+            reversetether-windows-amd64.zip
+            reversetether-windows-amd64-setup.exe
           retention-days: 14
 
   build-unix:
@@ -349,6 +374,7 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum \
+            reversetether-windows-amd64-setup.exe \
             reversetether-windows-amd64.zip \
             reversetether-darwin-arm64.tar.gz \
             reversetether-darwin-amd64.tar.gz \
@@ -368,6 +394,7 @@ jobs:
           fi
 
           ASSETS=(
+            release-assets/reversetether-windows-amd64-setup.exe
             release-assets/reversetether-windows-amd64.zip
             release-assets/reversetether-darwin-arm64.tar.gz
             release-assets/reversetether-darwin-amd64.tar.gz
@@ -376,10 +403,11 @@ jobs:
             release-assets/SHA256SUMS.txt
           )
 
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" -R "${GITHUB_REPOSITORY}" --clobber
           else
             gh release create "${TAG}" "${ASSETS[@]}" \
+              -R "${GITHUB_REPOSITORY}" \
               --title "反向网络共享 ${TAG}" \
               --generate-notes
           fi

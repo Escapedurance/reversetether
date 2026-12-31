@@ -380,6 +380,7 @@ func (c *helperClient) Shutdown() {
 	_, _ = helperCall[struct{}, struct{}](c, "shutdown", struct{}{})
 }
 
+//nolint:unused // 仅在 Windows 平台使用
 func helperBootstrapPath() (string, error) {
 	dir, err := os.UserCacheDir()
 	if err != nil || strings.TrimSpace(dir) == "" {
